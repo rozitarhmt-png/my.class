@@ -1,0 +1,1380 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>StudyFlow</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;600;700;800&display=swap">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.rtl.min.css">
+<link rel="stylesheet" href="./style (5).css">
+</head>
+<body>
+
+<div class="app" dir="rtl" lang="fa">
+  <aside class="side" id="side"></aside>
+  <main class="main">
+    <div class="wrap">
+      <header class="top">
+        <a class="mobile-brand" id="top-logo" href="#dashboard" aria-label="StudyFlow"></a>
+        <div class="top-title"><h1 id="page-title"></h1><p id="page-sub"></p></div>
+        <div class="top-tools">
+          <button class="iconbtn" data-action="search" data-icon="search" aria-label="جستجو"></button>
+          <div class="dropdown"><button class="iconbtn" data-bs-toggle="dropdown" data-icon="bell" aria-label="یادآوری‌ها" aria-expanded="false"></button><i class="badge-dot" id="bell-dot" style="pointer-events:none" hidden></i>
+            <ul class="dropdown-menu dropdown-menu-end" id="bell-menu"></ul></div>
+          <div class="dropdown quick-add"><button class="btn btn-primary" data-bs-toggle="dropdown" aria-expanded="false">افزودن سریع +</button>
+            <ul class="dropdown-menu dropdown-menu-end" id="add-menu"></ul></div>
+        </div>
+      </header>
+      <div class="view" id="view"></div>
+    </div>
+  </main>
+  <nav class="bottom-nav" id="bottom" aria-label="منوی پایین"></nav>
+  <button class="fab" data-action="fab" data-icon="plus" aria-label="افزودن"></button>
+  <div class="toast-container" id="toasts" aria-live="polite"></div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+<script>
+/* StudyFlow — ابزارهای عمومی */
+window.SF = window.SF || { pages: {} };
+(function (SF) {
+  const FA = '۰۱۲۳۴۵۶۷۸۹';
+  const U = {
+    fa: (v) => String(v).replace(/\d/g, (d) => FA[d]),
+    en: (v) => String(v).replace(/[۰-۹]/g, (d) => FA.indexOf(d)).replace(/[٠-٩]/g, (d) => '٠١٢٣٤٥٦٧٨٩'.indexOf(d)),
+    esc: (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])),
+    uid: (p) => p + '-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+    pad: (n) => String(n).padStart(2, '0'),
+    toMin: (t) => { const [h, m] = String(t).split(':').map(Number); return h * 60 + m; },
+    time: (t) => U.fa(t),
+    pct: (a, b) => (b ? Math.round((a / b) * 100) : 0),
+    clamp: (v, a, b) => Math.min(b, Math.max(a, v)),
+  };
+  SF.u = U;
+})(window.SF);
+
+/* StudyFlow — تاریخ شمسی
+   تاریخ‌ها همیشه به‌صورت میلادی YYYY-MM-DD ذخیره می‌شوند (سازگار با DATE در MySQL)
+   و فقط هنگام نمایش به شمسی تبدیل می‌شوند. هفته از شنبه (۰) تا جمعه (۶) است. */
+(function (SF) {
+  const U = SF.u;
+  const BREAKS = [-61, 9, 38, 199, 426, 686, 756, 818, 1111, 1181, 1210, 1635, 2060, 2097, 2192, 2262, 2324, 2394, 2456, 3178];
+  const div = (a, b) => Math.trunc(a / b);
+  const mod = (a, b) => a - Math.trunc(a / b) * b;
+
+  function jalCal(jy) {
+    const gy = jy + 621;
+    let leapJ = -14, jp = BREAKS[0], jump = 0;
+    for (let i = 1; i < BREAKS.length; i++) {
+      const jm = BREAKS[i];
+      jump = jm - jp;
+      if (jy < jm) break;
+      leapJ += div(jump, 33) * 8 + div(mod(jump, 33), 4);
+      jp = jm;
+    }
+    let n = jy - jp;
+    leapJ += div(n, 33) * 8 + div(mod(n, 33) + 3, 4);
+    if (mod(jump, 33) === 4 && jump - n === 4) leapJ += 1;
+    const leapG = div(gy, 4) - div((div(gy, 100) + 1) * 3, 4) - 150;
+    if (jump - n < 6) n = n - jump + div(jump + 4, 33) * 33;
+    let leap = mod(mod(n + 1, 33) - 1, 4);
+    if (leap === -1) leap = 4;
+    return { leap, march: 20 + leapJ - leapG };
+  }
+
+  const MONTHS = ['فروردین', 'اردیبهشت', 'خرداد', 'تیر', 'مرداد', 'شهریور', 'مهر', 'آبان', 'آذر', 'دی', 'بهمن', 'اسفند'];
+  const WEEKDAYS = ['شنبه', 'یکشنبه', 'دوشنبه', 'سه‌شنبه', 'چهارشنبه', 'پنجشنبه', 'جمعه'];
+  const WEEKDAYS_SHORT = ['ش', 'ی', 'د', 'س', 'چ', 'پ', 'ج'];
+
+  // ظهر محلی تا تغییر ساعت تابستانی روز را جابه‌جا نکند
+  const parse = (iso) => { const [y, m, d] = iso.split('-').map(Number); return new Date(y, m - 1, d, 12); };
+  const iso = (d) => `${d.getFullYear()}-${U.pad(d.getMonth() + 1)}-${U.pad(d.getDate())}`;
+  const today = () => iso(new Date());
+  const addDays = (s, n) => { const d = parse(s); d.setDate(d.getDate() + n); return iso(d); };
+  const utc = (s) => { const [y, m, d] = s.split('-').map(Number); return Date.UTC(y, m - 1, d); };
+  const diff = (a, b) => Math.round((utc(a) - utc(b)) / 864e5);
+  const weekday = (s) => (parse(s).getDay() + 1) % 7;
+  const weekStart = (s) => addDays(s, -weekday(s));
+
+  function toJ(s) {
+    const gy = parse(s).getFullYear();
+    let jy = gy - 621;
+    const r = jalCal(jy);
+    let k = diff(s, `${gy}-03-${U.pad(r.march)}`);
+    if (k >= 0) {
+      if (k <= 185) return { y: jy, m: 1 + div(k, 31), d: mod(k, 31) + 1 };
+      k -= 186;
+    } else {
+      jy -= 1; k += 179;
+      if (r.leap === 1) k += 1;
+    }
+    return { y: jy, m: 7 + div(k, 30), d: mod(k, 30) + 1 };
+  }
+  function fromJ(y, m, d) {
+    const r = jalCal(y);
+    return addDays(`${y + 621}-03-${U.pad(r.march)}`, (m - 1) * 31 - div(m, 7) * (m - 7) + d - 1);
+  }
+  const monthLength = (y, m) => (m <= 6 ? 31 : m <= 11 ? 30 : jalCal(y).leap === 0 ? 30 : 29);
+
+  const fmt = (s) => { const j = toJ(s); return `${U.fa(j.d)} ${MONTHS[j.m - 1]}`; };
+  const fmtFull = (s) => { const j = toJ(s); return `${WEEKDAYS[weekday(s)]} ${U.fa(j.d)} ${MONTHS[j.m - 1]} ${U.fa(j.y)}`; };
+  const relative = (s) => {
+    const n = diff(s, today());
+    if (n === 0) return 'امروز';
+    if (n === 1) return 'فردا';
+    if (n === -1) return 'دیروز';
+    if (n > 1 && n < 7) return `${U.fa(n)} روز دیگر`;
+    if (n < -1 && n > -7) return `${U.fa(-n)} روز پیش`;
+    return fmt(s);
+  };
+
+  SF.j = { MONTHS, WEEKDAYS, WEEKDAYS_SHORT, parse, iso, today, addDays, diff, weekday, weekStart, toJ, fromJ, monthLength, fmt, fmtFull, relative };
+})(window.SF);
+
+/* StudyFlow — مجموعه آیکون یک‌دست (خطی، ضخامت ۱٫۷) */
+(function (SF) {
+  const P = {
+    home: '<path d="M4 11.5 12 5l8 6.5"/><path d="M6 10v8a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2v-8"/><path d="M10 20v-4a2 2 0 0 1 4 0v4"/>',
+    week: '<rect x="3.5" y="4.5" width="17" height="15" rx="4"/><path d="M3.5 9.5h17M9 9.5v10M15 9.5v10"/>',
+    book: '<path d="M6.5 3.5H17a2 2 0 0 1 2 2v15H7a2 2 0 0 1-2-2V5a1.5 1.5 0 0 1 1.5-1.5Z"/><path d="M5 18.5a2 2 0 0 1 2-2h12"/><path d="M9.5 8h5"/>',
+    tasks: '<path d="m4 7 1.8 1.8L9 5.5"/><path d="m4 16 1.8 1.8L9 14.5"/><path d="M12.5 7.5H20M12.5 16.5H20"/>',
+    exam: '<path d="M7 3.5h7.5L19 8v10.5a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-13a2 2 0 0 1 2-2Z"/><path d="M14 4v4.5h4.5M8.5 14l2 2 4-4.2"/>',
+    calendar: '<rect x="4" y="5" width="16" height="15" rx="4"/><path d="M8 3v4M16 3v4M4 10h16"/><path d="M8.5 14h.01M12 14h.01M15.5 14h.01M8.5 17h.01M12 17h.01"/>',
+    settings: '<path d="M4 7h9M18 7h2M4 17h3M12 17h8"/><circle cx="15.5" cy="7" r="2.5"/><circle cx="9.5" cy="17" r="2.5"/>',
+    plus: '<path d="M12 5v14M5 12h14"/>',
+    check: '<path class="tick" d="m5 12.5 4.5 4.5L19 7.5"/>',
+    half: '<path d="M7 12h10"/>',
+    close: '<path d="M6 6l12 12M18 6 6 18"/>',
+    edit: '<path d="m4.5 19.5 1-4L15.8 5.2a2 2 0 0 1 2.9 0l.1.1a2 2 0 0 1 0 2.9L8.500 18.500Z"/><path d="m13.500 7.500 3 3"/>',
+    trash: '<path d="M4.500 7h15M9.500 7V5.500a1.500 1.500 0 0 1 1.500-1.500h2a1.500 1.500 0 0 1 1.500 1.500V7M6.500 7l.8 11a2 2 0 0 0 2 2h5.400a2 2 0 0 0 2-2l.8-11M10 11v5M14 11v5"/>',
+    search: '<circle cx="11" cy="11" r="6.500"/><path d="m16 16 4 4"/>',
+    bell: '<path d="M6.500 16.500V11a5.500 5.500 0 0 1 11 0v5.500l1.500 1.500H5Z"/><path d="M10 20.500a2.200 2.200 0 0 0 4 0"/>',
+    clock: '<circle cx="12" cy="12" r="8.500"/><path d="M12 7.500V12l3 2"/>',
+    pin: '<path d="M12 21s-6.500-5.500-6.500-11a6.500 6.500 0 0 1 13 0c0 5.500-6.500 11-6.500 11Z"/><circle cx="12" cy="10" r="2.300"/>',
+    user: '<circle cx="12" cy="8.500" r="3.800"/><path d="M5 20c.8-3.700 3.500-5.500 7-5.500s6.200 1.800 7 5.500"/>',
+    flag: '<path d="M6 21V4.500M6 5h11l-2.500 4L17 13H6"/>',
+    chevR: '<path d="m9.500 5.500 6.500 6.500-6.500 6.500"/>',
+    chevL: '<path d="M14.500 5.500 8 12l6.500 6.500"/>',
+    arrow: '<path d="M19 12H5m6-6-6 6 6 6"/>',
+    more: '<path d="M5.500 12h.01M12 12h.01M18.500 12h.01" stroke-width="3"/>',
+    note: '<path d="M5 6.500a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2V14l-5.500 5.500H7a2 2 0 0 1-2-2Z"/><path d="M19 14h-3.500a2 2 0 0 0-2 2v3.500M8.500 9h7M8.500 12.500h4"/>',
+    target: '<circle cx="12" cy="12" r="8.500"/><circle cx="12" cy="12" r="4.500"/><circle cx="12" cy="12" r=".8"/>',
+    sun: '<circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.600 5.600 7 7M17 17l1.400 1.400M5.600 18.400 7 17M17 7l1.400-1.400"/>',
+    moon: '<path d="M19 14.500A7.500 7.500 0 0 1 9.500 5a7.500 7.500 0 1 0 9.500 9.500Z"/>',
+    refresh: '<path d="M19 8.500A7.500 7.500 0 0 0 5.200 10M5 15.500A7.500 7.500 0 0 0 18.800 14M19 4.500v4h-4M5 19.500v-4h4"/>',
+    star: '<path d="m12 4.500 2.200 4.800 5.300.6-3.900 3.600 1 5.200L12 16.100l-4.600 2.600 1-5.200-3.900-3.600 5.300-.6Z"/>',
+    project: '<path d="M4 7a2 2 0 0 1 2-2h3.500l2 2.500H18a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2Z"/>',
+  };
+  SF.icon = (name, cls) => `<svg class="ico ${cls || ''}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${P[name] || ''}</svg>`;
+})(window.SF);
+
+/* StudyFlow — وضعیت اولیه. هیچ داده‌ی نمونه‌ای وجود ندارد؛ همه‌چیز را کاربر وارد می‌کند. */
+(function (SF) {
+  SF.seed = function () {
+    return {
+      version: 2,
+      profile: { name: '', major: '', university: '', studentId: '', term: '', email: '' },
+      prefs: { theme: 'auto', accent: 'plum', compact: false, motion: true, showWeekend: false, welcomed: false, termStart: '', firstWeek: 'odd',
+        notify: { deadlines: true, classes: true, exams: true, weekly: false } },
+      courses: [], sessions: [], tasks: [], exams: [], events: [], goals: [],
+    };
+  };
+})(window.SF);
+
+/* StudyFlow — لایه داده
+   تمام خواندن و نوشتن‌ها از اینجا می‌گذرد. برای اتصال به وردپرس فقط کافی است
+   adapter با نسخه‌ای که به REST API افزونه وصل می‌شود جایگزین شود. */
+(function (SF) {
+  const KEY = 'studyflow.v1';
+  const adapter = {
+    load() { try { return JSON.parse(localStorage.getItem(KEY)); } catch (e) { return null; } },
+    save(state) { try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) { /* حالت خصوصی: فقط در حافظه */ } },
+  };
+  const clone = (o) => JSON.parse(JSON.stringify(o));
+  let state = null;
+  const listeners = [];
+
+  const Store = {
+    init() {
+      const saved = adapter.load();
+      state = saved && saved.version === 2 ? saved : SF.seed();
+    },
+    get state() { return state; },
+    subscribe(fn) { listeners.push(fn); },
+    commit(silent) { adapter.save(state); if (!silent) listeners.forEach((fn) => fn()); },
+    find(col, id) { return state[col].find((x) => x.id === id); },
+    add(col, item) { state[col].push(item); this.commit(); return item; },
+    update(col, id, patch, silent) { Object.assign(this.find(col, id), patch); this.commit(silent); },
+    remove(col, id) { state[col] = state[col].filter((x) => x.id !== id); this.commit(); },
+    removeCourse(id) {
+      ['sessions', 'tasks', 'exams'].forEach((col) => { state[col] = state[col].filter((x) => x.courseId !== id); });
+      this.remove('courses', id);
+    },
+    setTask(id, status) {
+      this.update('tasks', id, { status, doneAt: status === 'done' ? SF.j.today() : null });
+    },
+    snapshot() { return clone(state); },
+    restore(snap) { state = snap; this.commit(); },
+    reset() { state = SF.seed(); this.commit(); },
+
+    /* پرس‌وجوها */
+    course(id) { return this.find('courses', id) || { id: '', name: 'بدون درس', teacher: '', color: 'lavender' }; },
+    /* هفته‌ی فرد/زوج: هفته‌ی اول ترم، هفته‌ای است که تاریخ شروع ترم در آن قرار دارد */
+    weekInfo(date) {
+      const p = state.prefs;
+      if (!p.termStart) return null;
+      const n = Math.floor(SF.j.diff(SF.j.weekStart(date), SF.j.weekStart(p.termStart)) / 7) + 1;
+      const first = p.firstWeek === 'even' ? 'even' : 'odd';
+      return { n, parity: Math.abs(n - 1) % 2 === 0 ? first : first === 'odd' ? 'even' : 'odd' };
+    },
+    isActive(s, date) {
+      const t = s.weekType || 'every';
+      if (t === 'every') return true;
+      const w = this.weekInfo(date);
+      return !w || w.parity === t;
+    },
+    /* اگر date داده شود فقط کلاس‌هایی که در همان هفته برگزار می‌شوند برمی‌گردند */
+    sessionsOn(day, date) {
+      return state.sessions.filter((s) => s.day === day && (!date || this.isActive(s, date))).sort((a, b) => a.start.localeCompare(b.start));
+    },
+    isOverdue(t) {
+      if (t.status === 'done') return false;
+      const now = new Date(), today = SF.j.today();
+      return t.due < today || (t.due === today && SF.u.toMin(t.time || '23:59') < now.getHours() * 60 + now.getMinutes());
+    },
+    upcomingExams() {
+      const today = SF.j.today();
+      return state.exams.filter((e) => e.date >= today).sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
+    },
+    eventsOn(date) {
+      const out = [];
+      this.sessionsOn(SF.j.weekday(date), date).forEach((s) => out.push({ type: 'class', weekType: s.weekType || 'every', id: s.id, title: this.course(s.courseId).name, time: s.start, end: s.end, place: s.place, courseId: s.courseId }));
+      state.tasks.filter((t) => t.due === date).forEach((t) => out.push({ type: t.kind === 'project' ? 'deadline' : 'task', id: t.id, title: t.title, time: t.time, courseId: t.courseId, done: t.status === 'done' }));
+      state.exams.filter((e) => e.date === date).forEach((e) => out.push({ type: 'exam', id: e.id, title: e.title, time: e.time, place: e.place, courseId: e.courseId }));
+      state.events.filter((e) => e.date === date).forEach((e) => out.push({ type: 'event', id: e.id, title: e.title, time: e.time, place: e.place }));
+      return out.sort((a, b) => (a.time || '').localeCompare(b.time || ''));
+    },
+  };
+  SF.store = Store;
+})(window.SF);
+
+/* StudyFlow — قطعه‌های مشترک رابط */
+(function (SF) {
+  const U = SF.u, J = SF.j, I = SF.icon, S = SF.store;
+  const PRIORITY = { low: 'کم', medium: 'متوسط', high: 'زیاد' };
+  const STATUS = { todo: 'انجام نشده', doing: 'در حال انجام', done: 'انجام شده' };
+  const KIND = { task: 'تکلیف', project: 'پروژه', activity: 'فعالیت' };
+  const COLORS = ['lavender', 'rose', 'butter', 'sage', 'sky', 'peach'];
+
+  const courseChip = (id) => { const c = S.course(id); return `<span class="chip chip-course" data-color="${c.color}">${U.esc(c.name)}</span>`; };
+
+  function dueLabel(t) {
+    const time = t.time ? ` · ${U.fa(t.time)}` : '';
+    if (S.isOverdue(t)) return `<span class="chip chip-danger">${I('clock')}عقب‌افتاده · ${J.relative(t.due)}${time}</span>`;
+    const n = J.diff(t.due, J.today());
+    return `<span class="chip ${t.status !== 'done' && n <= 1 && n >= 0 ? 'chip-warn' : ''}">${I('clock')}${J.relative(t.due)}${time}</span>`;
+  }
+
+  function taskRow(t, opts) {
+    const o = opts || {};
+    const next = t.status === 'done' ? 'برگرداندن به انجام‌نشده' : 'ثبت به‌عنوان انجام‌شده';
+    return `<li class="task ${t.status === 'done' ? 'is-done' : ''} ${SF.ui.justDone === t.id ? 'just-done' : ''}">
+      <button class="check" data-action="task-toggle" data-id="${t.id}" data-status="${t.status}" aria-label="${next}: ${U.esc(t.title)}" title="${next}">${I(t.status === 'doing' ? 'half' : 'check')}</button>
+      <div class="task-main">
+        <button class="task-title" data-action="task-edit" data-id="${t.id}">${U.esc(t.title)}</button>
+        ${o.full && t.desc ? `<p class="task-desc">${U.esc(t.desc)}</p>` : ''}
+        <div class="task-meta">${courseChip(t.courseId)}${dueLabel(t)}<span class="chip chip-${t.priority}">${I('flag')}${PRIORITY[t.priority]}</span>${t.kind !== 'task' ? `<span class="chip">${KIND[t.kind]}</span>` : ''}${o.full ? `<span class="muted" style="font-size:11px">ثبت: ${J.fmt(t.created)}</span>` : ''}</div>
+      </div>
+      ${o.full ? `<label class="sr" for="st-${t.id}">وضعیت</label><select class="status-select" id="st-${t.id}" data-change="task-status" data-id="${t.id}" data-status="${t.status}">${Object.entries(STATUS).map(([v, l]) => `<option value="${v}" ${v === t.status ? 'selected' : ''}>${l}</option>`).join('')}</select>
+      <button class="iconbtn task-del" data-action="task-delete" data-id="${t.id}" aria-label="حذف تکلیف">${I('trash')}</button>` : ''}
+    </li>`;
+  }
+
+  const empty = (title, text, action, label) => `<div class="empty"><b>${title}</b><span>${text || ''}</span>${action ? `<button class="btn btn-soft btn-sm" data-action="${action}">${I('plus')}${label}</button>` : ''}</div>`;
+
+  function ring(percent, label) {
+    const r = 46, c = 2 * Math.PI * r;
+    return `<div class="ring" role="img" aria-label="${label}: ${U.fa(percent)} درصد"><svg viewBox="0 0 112 112"><circle cx="56" cy="56" r="${r}" class="ring-bg"/><circle cx="56" cy="56" r="${r}" class="ring-fg" stroke-dasharray="${(c * percent) / 100} ${c}" ${percent === 0 ? 'style="opacity:0"' : ''} transform="rotate(-90 56 56)"/></svg><div><b>${U.fa(percent)}٪</b><small>${label}</small></div></div>`;
+  }
+
+  const daysLeft = (date) => J.diff(date, J.today());
+  const daysText = (n) => (n === 0 ? 'امروز' : n === 1 ? 'فردا' : n > 0 ? `${U.fa(n)} روز مانده` : `${U.fa(-n)} روز گذشته`);
+  const prep = (e) => U.pct(e.checklist.filter((x) => x.done).length, e.checklist.length);
+
+  /* نشان فرد/زوج؛ برای کلاس ثابت چیزی برنمی‌گرداند */
+  const wkBadge = (t, long) => (t === 'odd' || t === 'even'
+    ? `<em class="wk wk-${t}" title="فقط هفته‌های ${t === 'odd' ? 'فرد' : 'زوج'}"><i aria-hidden="true">${t === 'odd' ? '۱' : '۲'}</i>${long ? 'فقط هفته‌های ' : ''}${t === 'odd' ? 'فرد' : 'زوج'}</em>` : '');
+  const WEEK_TYPES = { every: 'هر هفته (ثابت)', odd: 'فقط هفته‌های فرد', even: 'فقط هفته‌های زوج' };
+
+  SF.c = { wkBadge, WEEK_TYPES, PRIORITY, STATUS, KIND, COLORS, courseChip, taskRow, empty, ring, daysLeft, daysText, prep };
+})(window.SF);
+
+/* StudyFlow — مودال و اعلان کوتاه با Bootstrap (bootstrap.Modal و bootstrap.Toast) */
+(function (SF) {
+  const U = SF.u, I = SF.icon;
+  let current = null;
+
+  function close() {
+    if (!current) return;
+    const el = current; current = null;
+    const inst = bootstrap.Modal.getInstance(el);
+    if (inst) inst.hide(); else el.remove();
+  }
+
+  function open({ title, body, foot, form, onSubmit, onMount }) {
+    close();
+    const el = document.createElement('div');
+    el.className = 'modal';                     // بدون fade تا بستن و بازکردن پشت‌سرهم بی‌وقفه باشد
+    el.tabIndex = -1;
+    el.setAttribute('aria-label', title);
+    const inner = `<div class="modal-header"><h2 class="modal-title h2">${U.esc(title)}</h2><button type="button" class="iconbtn" data-close aria-label="بستن">${I('close')}</button></div>
+      <div class="modal-body">${body}</div>${foot ? `<div class="modal-footer">${foot}</div>` : ''}`;
+    el.innerHTML = `<div class="modal-dialog modal-dialog-centered">${form ? `<form class="modal-content" novalidate>${inner}</form>` : `<div class="modal-content">${inner}</div>`}</div>`;
+    document.body.appendChild(el);
+    current = el;
+    el.addEventListener('click', (e) => { if (e.target.closest('[data-close]')) close(); });
+    el.addEventListener('hidden.bs.modal', () => {
+      const inst = bootstrap.Modal.getInstance(el);
+      if (inst) inst.dispose();
+      el.remove();
+      if (current === el) current = null;
+    });
+    if (form) el.querySelector('form').addEventListener('submit', (e) => { e.preventDefault(); onSubmit(e.target); });
+    new bootstrap.Modal(el).show();
+    const first = el.querySelector('[autofocus]'); if (first) first.focus();
+    if (onMount) onMount(el);
+    return el;
+  }
+
+  function confirm({ title, text, label, onOk }) {
+    const d = open({ title, body: `<p>${U.esc(text)}</p>`, foot: `<button class="btn btn-danger" data-ok>${label || 'حذف'}</button><button class="btn btn-line" data-close>انصراف</button>` });
+    d.querySelector('[data-ok]').addEventListener('click', () => { close(); onOk(); });
+  }
+
+  function toast(message, undo) {
+    const host = document.getElementById('toasts');
+    while (host.children.length > 1) host.firstChild.remove();
+    const el = document.createElement('div');
+    el.className = 'toast align-items-center border-0';
+    el.setAttribute('role', 'status');
+    el.innerHTML = `<div class="d-flex"><div class="toast-body">${U.esc(message)}</div></div>`;
+    if (undo) {
+      const b = document.createElement('button');
+      b.type = 'button'; b.textContent = 'واگرد';
+      b.addEventListener('click', () => { undo(); bootstrap.Toast.getOrCreateInstance(el).hide(); });
+      el.firstChild.appendChild(b);
+    }
+    host.appendChild(el);
+    el.addEventListener('hidden.bs.toast', () => el.remove());
+    new bootstrap.Toast(el, { delay: undo ? 6000 : 3000 }).show();
+  }
+
+  SF.modal = { open, close, confirm, toast };
+})(window.SF);
+
+/* StudyFlow — سازنده فرم و فرم‌های موجودیت‌ها */
+(function (SF) {
+  const U = SF.u, J = SF.j, I = SF.icon, S = SF.store, M = SF.modal, C = SF.c;
+
+  const opt = (v, l, sel) => `<option value="${U.esc(v)}" ${String(v) === String(sel) ? 'selected' : ''}>${U.esc(l)}</option>`;
+  function dayOptions(y, m, d) {
+    const len = J.monthLength(+y, +m);
+    return Array.from({ length: len }, (_, i) => opt(i + 1, U.fa(i + 1), Math.min(d, len))).join('');
+  }
+
+  function control(f, value) {
+    const id = 'f-' + f.name, v = value == null ? '' : value;
+    if (f.type === 'textarea') return `<textarea class="form-control input" id="${id}" name="${f.name}" placeholder="${f.placeholder || ''}">${U.esc(v)}</textarea>`;
+    if (f.type === 'select') return `<select class="form-select input" id="${id}" name="${f.name}">${f.options.map(([a, b]) => opt(a, b, v)).join('')}</select>`;
+    if (f.type === 'segmented') return `<div class="seg" role="radiogroup">${f.options.map(([a, b]) => `<label><input type="radio" name="${f.name}" value="${a}" ${String(a) === String(v) ? 'checked' : ''}><span>${b}</span></label>`).join('')}</div>`;
+    if (f.type === 'color') return `<div class="swatches" role="radiogroup">${C.COLORS.map((c, i) => `<label data-color="${c}"><input type="radio" name="${f.name}" value="${c}" aria-label="رنگ ${U.fa(i + 1)}" ${c === v ? 'checked' : ''}><span></span></label>`).join('')}</div>`;
+    if (f.type === 'time') {
+      const [h, m] = (v || '08:00').split(':');
+      const mins = Array.from({ length: 12 }, (_, i) => U.pad(i * 5));
+      if (!mins.includes(m)) mins.push(m);
+      return `<div class="timepick"><select class="form-select input" id="${id}" name="${f.name}__h" aria-label="ساعت">${Array.from({ length: 24 }, (_, i) => opt(U.pad(i), U.fa(U.pad(i)), h)).join('')}</select><b>:</b><select class="form-select input" name="${f.name}__m" aria-label="دقیقه">${mins.sort().map((x) => opt(x, U.fa(x), m)).join('')}</select></div>`;
+    }
+    if (f.type === 'jdate') {
+      const j = J.toJ(v || J.today()), now = J.toJ(J.today()).y;
+      const years = [...new Set([now - 1, now, now + 1, j.y])].sort();
+      return `<div class="jdate" data-jdate="${f.name}"><select class="form-select input" id="${id}" name="${f.name}__d" aria-label="روز">${dayOptions(j.y, j.m, j.d)}</select><select class="form-select input" name="${f.name}__m" aria-label="ماه">${J.MONTHS.map((l, i) => opt(i + 1, l, j.m)).join('')}</select><select class="form-select input" name="${f.name}__y" aria-label="سال">${years.map((y) => opt(y, U.fa(y), j.y)).join('')}</select></div>`;
+    }
+    return `<input class="form-control input" id="${id}" name="${f.name}" type="${f.type || 'text'}" value="${U.esc(v)}" placeholder="${f.placeholder || ''}" ${f.list ? `list="${id}-list"` : ''} autocomplete="off">${f.list ? `<datalist id="${id}-list">${f.list.map((x) => `<option value="${U.esc(x)}">`).join('')}</datalist>` : ''}`;
+  }
+
+  const fieldHtml = (f, values) => f.row
+    ? `<div class="row g-3">${f.row.map((x) => `<div class="col-12 col-sm-6">${fieldHtml(x, values)}</div>`).join('')}</div>`
+    : `<div class="field"><label for="f-${f.name}">${f.label}</label>${control(f, values[f.name])}${f.help ? `<small class="muted help">${f.help}</small>` : ''}</div>`;
+  const flat = (fields) => fields.flatMap((f) => (f.row ? f.row : [f]));
+
+  function read(form, fields) {
+    const data = new FormData(form), out = {};
+    flat(fields).forEach((f) => {
+      if (f.type === 'time') out[f.name] = `${data.get(f.name + '__h')}:${data.get(f.name + '__m')}`;
+      else if (f.type === 'jdate') out[f.name] = J.fromJ(+data.get(f.name + '__y'), +data.get(f.name + '__m'), +data.get(f.name + '__d'));
+      else out[f.name] = String(data.get(f.name) || '').trim();
+    });
+    return out;
+  }
+
+  function form({ title, fields, values, submit, validate, onSave, onDelete }) {
+    M.open({
+      title, form: true,
+      body: `<div class="form-error" role="alert" hidden></div>${fields.map((f) => fieldHtml(f, values)).join('')}`,
+      foot: `<button class="btn btn-primary" type="submit">${submit}</button><button class="btn btn-line" type="button" data-close>انصراف</button>${onDelete ? `<span class="spacer"></span><button class="btn btn-danger" type="button" data-delete>${I('trash')}حذف</button>` : ''}`,
+      onSubmit(el) {
+        const data = read(el, fields);
+        const missing = flat(fields).find((f) => f.required && !data[f.name]);
+        const message = missing ? `«${missing.label}» را وارد کنید.` : validate && validate(data);
+        if (message) { const box = el.querySelector('.form-error'); box.textContent = message; box.hidden = false; box.scrollIntoView({ block: 'nearest' }); return; }
+        M.close(); onSave(data);
+      },
+      onMount(d) {
+        d.querySelectorAll('[data-jdate]').forEach((box) => {
+          const [day, month, year] = box.querySelectorAll('select');
+          const sync = () => { day.innerHTML = dayOptions(year.value, month.value, +day.value); };
+          month.addEventListener('change', sync); year.addEventListener('change', sync);
+        });
+        const del = d.querySelector('[data-delete]');
+        if (del) del.addEventListener('click', onDelete);
+      },
+    });
+  }
+
+  const courseOptions = () => S.state.courses.map((c) => [c.id, c.name]);
+  function needCourse() {
+    if (S.state.courses.length) return false;
+    M.toast('اول یک درس اضافه کنید.'); courseForm(); return true;
+  }
+
+  /* حذف با امکان واگرد */
+  function removeWithUndo(fn, message) { const snap = S.snapshot(); M.close(); fn(); M.toast(message, () => S.restore(snap)); }
+
+  function taskForm(id, preset) {
+    if (!id && needCourse()) return;
+    const t = id ? S.find('tasks', id) : null;
+    form({
+      title: t ? 'ویرایش تکلیف' : 'تکلیف جدید', submit: t ? 'ذخیره تغییرات' : 'افزودن تکلیف',
+      values: t || Object.assign({ courseId: S.state.courses[0].id, due: J.addDays(J.today(), 1), time: '23:55', priority: 'medium', status: 'todo', kind: 'task' }, preset),
+      fields: [
+        { name: 'title', label: 'عنوان', required: true, placeholder: 'مثلاً حل تمرین فصل ششم' },
+        { row: [{ name: 'courseId', label: 'درس', type: 'select', options: courseOptions() }, { name: 'kind', label: 'نوع', type: 'select', options: Object.entries(C.KIND) }] },
+        { name: 'due', label: 'مهلت انجام', type: 'jdate' },
+        { name: 'time', label: 'ساعت تحویل', type: 'time' },
+        { name: 'priority', label: 'اولویت', type: 'segmented', options: Object.entries(C.PRIORITY) },
+        { name: 'status', label: 'وضعیت', type: 'segmented', options: Object.entries(C.STATUS) },
+        { name: 'desc', label: 'توضیحات', type: 'textarea' },
+      ],
+      onSave(d) {
+        d.doneAt = d.status === 'done' ? (t && t.doneAt) || J.today() : null;
+        if (t) S.update('tasks', id, d); else S.add('tasks', Object.assign({ id: U.uid('t'), created: J.today() }, d));
+        M.toast(t ? 'تکلیف ذخیره شد.' : 'تکلیف اضافه شد.');
+      },
+      onDelete: t ? () => removeWithUndo(() => S.remove('tasks', id), 'تکلیف حذف شد.') : null,
+    });
+  }
+
+  function courseForm(id) {
+    const c = id ? S.find('courses', id) : null;
+    form({
+      title: c ? 'ویرایش درس' : 'درس جدید', submit: c ? 'ذخیره تغییرات' : 'افزودن درس',
+      values: c || { units: 3, color: C.COLORS[S.state.courses.length % C.COLORS.length] },
+      fields: [
+        { name: 'name', label: 'نام درس', required: true, placeholder: 'مثلاً سیستم‌های عامل' },
+        { row: [{ name: 'teacher', label: 'نام استاد' }, { name: 'units', label: 'تعداد واحد', type: 'select', options: [1, 2, 3, 4].map((n) => [n, U.fa(n) + ' واحد']) }] },
+        { name: 'color', label: 'رنگ درس', type: 'color' },
+        { name: 'desc', label: 'توضیحات', type: 'textarea' },
+        { name: 'notes', label: 'یادداشت‌ها', type: 'textarea' },
+      ],
+      onSave(d) {
+        d.units = +d.units;
+        if (c) S.update('courses', id, d); else S.add('courses', Object.assign({ id: U.uid('c') }, d));
+        M.toast(c ? 'درس ذخیره شد.' : 'درس اضافه شد. ساعت کلاس را از «ثبت کلاس» وارد کنید.');
+      },
+      onDelete: c ? () => deleteCourse(id) : null,
+    });
+  }
+  function deleteCourse(id) {
+    const count = (col) => U.fa(S.state[col].filter((x) => x.courseId === id).length);
+    M.confirm({
+      title: 'حذف درس', label: 'حذف درس و موارد مرتبط',
+      text: `با حذف «${S.course(id).name}»، ${count('sessions')} کلاس هفتگی، ${count('tasks')} تکلیف و ${count('exams')} امتحان آن هم حذف می‌شود.`,
+      onOk() { removeWithUndo(() => { if (location.hash === '#course-' + id) location.hash = 'courses'; S.removeCourse(id); }, 'درس حذف شد.'); },
+    });
+  }
+
+  function sessionForm(id, preset) {
+    if (!id && needCourse()) return;
+    const s = id ? S.find('sessions', id) : null;
+    form({
+      title: s ? 'ویرایش کلاس' : 'ثبت کلاس', submit: s ? 'ذخیره تغییرات' : 'ثبت کلاس',
+      values: s || Object.assign({ courseId: S.state.courses[0].id, day: Math.min(J.weekday(J.today()), 5), start: '08:00', end: '09:30', title: 'کلاس درس', weekType: 'every' }, preset),
+      fields: [
+        { name: 'courseId', label: 'درس', type: 'select', options: courseOptions() },
+        { name: 'title', label: 'نام کلاس', required: true, list: ['کلاس درس', 'آزمایشگاه', 'کارگاه عملی', 'حل تمرین'] },
+        { name: 'weekType', label: 'تکرار کلاس', type: 'segmented', options: Object.entries(C.WEEK_TYPES),
+          help: 'بعضی درس‌های سه‌واحدی دو جلسه در هفته دارند: یک جلسه‌ی ثابت (هر هفته) و یک جلسه که فقط در هفته‌های فرد یا فقط در هفته‌های زوج برگزار می‌شود.' },
+        { name: 'day', label: 'روز هفته', type: 'select', options: J.WEEKDAYS.map((d, i) => [i, d]) },
+        { row: [{ name: 'start', label: 'ساعت شروع', type: 'time' }, { name: 'end', label: 'ساعت پایان', type: 'time' }] },
+        { name: 'place', label: 'محل برگزاری', placeholder: 'مثلاً دانشکده فنی، کلاس ۲۰۴', list: [...new Set(S.state.sessions.map((x) => x.place).filter(Boolean))] },
+      ],
+      validate(d) {
+        if (d.end <= d.start) return 'ساعت پایان باید بعد از ساعت شروع باشد.';
+        const together = (a, b) => a === 'every' || b === 'every' || a === b;
+        const clash = S.state.sessions.find((x) => x.id !== id && x.day === +d.day && together(x.weekType || 'every', d.weekType) && d.start < x.end && d.end > x.start);
+        if (clash) return `این زمان با «${S.course(clash.courseId).name}» (${U.fa(clash.start)} تا ${U.fa(clash.end)}${clash.weekType && clash.weekType !== 'every' ? '، ' + C.WEEK_TYPES[clash.weekType] : ''}) تداخل دارد.`;
+      },
+      onSave(d) {
+        d.day = +d.day; SF.ui.day = d.day;
+        if (s) S.update('sessions', id, d); else S.add('sessions', Object.assign({ id: U.uid('s') }, d));
+        M.toast(s ? 'کلاس ذخیره شد.' : `کلاس در ${J.WEEKDAYS[d.day]} ثبت شد.`);
+        if (d.weekType !== 'every' && !S.state.prefs.termStart) setTimeout(() => M.toast('برای نمایش درست هفته‌های فرد و زوج، تاریخ شروع ترم را در تنظیمات وارد کنید.'), 600);
+      },
+      onDelete: s ? () => removeWithUndo(() => S.remove('sessions', id), 'کلاس حذف شد.') : null,
+    });
+  }
+
+  function examForm(id, preset) {
+    if (!id && needCourse()) return;
+    const e = id ? S.find('exams', id) : null;
+    form({
+      title: e ? 'ویرایش امتحان' : 'ثبت امتحان', submit: e ? 'ذخیره تغییرات' : 'ثبت امتحان',
+      values: e || Object.assign({ courseId: S.state.courses[0].id, date: J.addDays(J.today(), 14), time: '09:00' }, preset),
+      fields: [
+        { name: 'title', label: 'نام امتحان', required: true, placeholder: 'مثلاً پایان‌ترم آمار' },
+        { name: 'courseId', label: 'درس', type: 'select', options: courseOptions() },
+        { name: 'date', label: 'تاریخ', type: 'jdate' },
+        { name: 'time', label: 'ساعت', type: 'time' },
+        { name: 'place', label: 'محل امتحان (اختیاری)' },
+        { name: 'desc', label: 'توضیحات و سرفصل‌ها', type: 'textarea' },
+      ],
+      onSave(d) {
+        if (e) S.update('exams', id, d); else S.add('exams', Object.assign({ id: U.uid('e'), notes: '', checklist: [] }, d));
+        M.toast(e ? 'امتحان ذخیره شد.' : 'امتحان ثبت شد.');
+      },
+      onDelete: e ? () => removeWithUndo(() => S.remove('exams', id), 'امتحان حذف شد.') : null,
+    });
+  }
+
+  function eventForm(id, preset) {
+    const v = id ? S.find('events', id) : null;
+    form({
+      title: v ? 'ویرایش رویداد' : 'رویداد مهم جدید', submit: v ? 'ذخیره تغییرات' : 'افزودن رویداد',
+      values: v || Object.assign({ date: J.today(), time: '12:00' }, preset),
+      fields: [
+        { name: 'title', label: 'عنوان', required: true },
+        { name: 'date', label: 'تاریخ', type: 'jdate' },
+        { name: 'time', label: 'ساعت', type: 'time' },
+        { name: 'place', label: 'محل (اختیاری)' },
+        { name: 'desc', label: 'توضیحات', type: 'textarea' },
+      ],
+      onSave(d) { if (v) S.update('events', id, d); else S.add('events', Object.assign({ id: U.uid('v') }, d)); M.toast('رویداد ذخیره شد.'); },
+      onDelete: v ? () => removeWithUndo(() => S.remove('events', id), 'رویداد حذف شد.') : null,
+    });
+  }
+
+  function goalForm(id) {
+    const g = id ? S.find('goals', id) : null;
+    form({
+      title: g ? 'ویرایش هدف' : 'هدف جدید', submit: g ? 'ذخیره تغییرات' : 'افزودن هدف',
+      values: g || { unit: 'بار', target: 5, value: 0, color: 'sky' },
+      fields: [
+        { name: 'title', label: 'هدف', required: true, placeholder: 'مثلاً مطالعه‌ی زبان' },
+        { row: [{ name: 'target', label: 'مقدار هدف', required: true }, { name: 'unit', label: 'واحد', required: true }] },
+        { name: 'value', label: 'تا الان' },
+        { name: 'color', label: 'رنگ', type: 'color' },
+      ],
+      validate(d) {
+        if (!(+U.en(d.target) >= 1)) return 'مقدار هدف باید عددی بزرگ‌تر از صفر باشد.';
+        if (d.value && !(+U.en(d.value) >= 0)) return '«تا الان» باید عدد باشد.';
+      },
+      onSave(d) {
+        d.target = +U.en(d.target); d.value = +U.en(d.value || 0);
+        if (g) S.update('goals', id, d); else S.add('goals', Object.assign({ id: U.uid('g') }, d));
+      },
+      onDelete: g ? () => removeWithUndo(() => S.remove('goals', id), 'هدف حذف شد.') : null,
+    });
+  }
+
+  SF.forms = { fieldHtml, form, taskForm, courseForm, deleteCourse, sessionForm, examForm, eventForm, goalForm, removeWithUndo };
+})(window.SF);
+
+/* StudyFlow — داشبورد: ساعت، تاریخ شمسی، پیشرفت سال و روز، تقویم کوچک و برنامه‌ی امروز */
+(function (SF) {
+  const U = SF.u, J = SF.j, I = SF.icon, S = SF.store, C = SF.c;
+  const QUOTES = ['یک قدم کوچک هم یک قدم به جلوئه.', 'لازم نیست امروز همه‌چیز تموم بشه؛ از اولی شروع کن.', 'برنامه‌ی خوب جا برای نفس کشیدن هم داره.', 'پیشرفت آروم، هنوز پیشرفته.', 'بیست‌وپنج دقیقه تمرکز، شروع خوبیه.', 'کار سخت رو خُرد کن تا مهربون‌تر بشه.', 'استراحت هم بخشی از برنامه است.'];
+  const nowMin = () => { const d = new Date(); return d.getHours() * 60 + d.getMinutes(); };
+  const classState = (s) => (nowMin() >= U.toMin(s.end) ? 'past' : nowMin() >= U.toMin(s.start) ? 'now' : 'next');
+  const angles = (d) => ({ h: ((d.getHours() % 12) + d.getMinutes() / 60) * 30, m: (d.getMinutes() + d.getSeconds() / 60) * 6, s: d.getSeconds() * 6 });
+  const rot = (deg) => `rotate(${deg} 100 100)`;
+
+  function clock() {
+    const a = angles(new Date());
+    const ticks = Array.from({ length: 12 }, (_, i) => (i % 3 ? `<line class="tick" x1="100" y1="17" x2="100" y2="23" transform="rotate(${i * 30} 100 100)"/>` : '')).join('');
+    const nums = [['۱۲', 100, 32], ['۳', 168, 100], ['۶', 100, 168], ['۹', 32, 100]].map(([t, x, y]) => `<text x="${x}" y="${y}">${t}</text>`).join('');
+    return `<div class="clock" role="img" aria-label="ساعت عقربه‌ای"><svg viewBox="0 0 200 200" aria-hidden="true">${ticks}${nums}
+      <line id="c-h" class="h-hand" x1="100" y1="100" x2="100" y2="58" transform="${rot(a.h)}"/>
+      <line id="c-m" class="m-hand" x1="100" y1="100" x2="100" y2="38" transform="${rot(a.m)}"/>
+      <line id="c-s" class="s-hand" x1="100" y1="112" x2="100" y2="34" transform="${rot(a.s)}"/><circle class="pivot" cx="100" cy="100" r="5"/></svg></div>`;
+  }
+
+  const timeHtml = (d) => `${U.fa(U.pad(d.getHours()))}<i>:</i>${U.fa(U.pad(d.getMinutes()))}`;
+  const remainingPct = () => Math.round(((1440 - nowMin()) / 1440) * 100);
+
+  function yearProgress(today) {
+    const j = J.toJ(today), start = J.fromJ(j.y, 1, 1), len = J.diff(J.fromJ(j.y + 1, 1, 1), start);
+    return { year: j.y, percent: Math.round(((J.diff(today, start) + 1) / len) * 100) };
+  }
+
+  function miniCalendar(today) {
+    const j = J.toJ(today), first = J.fromJ(j.y, j.m, 1), len = J.monthLength(j.y, j.m), lead = J.weekday(first);
+    const cells = [];
+    for (let i = 0; i < lead; i++) cells.push('<span></span>');
+    for (let d = 1; d <= len; d++) {
+      const date = J.fromJ(j.y, j.m, d), has = S.eventsOn(date).some((e) => e.type !== 'class');
+      cells.push(`<button data-action="cal-open-day" data-date="${date}" class="${date === today ? 'is-today' : ''} ${has ? 'has-ev' : ''} ${J.weekday(date) === 6 ? 'is-friday' : ''}" aria-label="${J.fmtFull(date)}${has ? '، رویداد دارد' : ''}">${U.fa(d)}</button>`);
+    }
+    return `<div class="mini-cal"><div class="mini-cal-head"><b>${J.MONTHS[j.m - 1]}</b><span>تقویم ${U.fa(j.y)}</span></div>
+      <div class="mini-cal-days">${J.WEEKDAYS_SHORT.map((x) => `<span>${x}</span>`).join('')}</div><div class="mini-cal-grid">${cells.join('')}</div></div>`;
+  }
+
+  function ribbon(list) {
+    const from = Math.min(8 * 60, ...list.map((s) => U.toMin(s.start))), to = Math.max(18 * 60, ...list.map((s) => U.toMin(s.end)));
+    const lo = Math.floor(from / 60) * 60, hi = Math.ceil(to / 60) * 60, pos = (m) => ((m - lo) / (hi - lo)) * 100;
+    const ticks = []; for (let m = lo; m <= hi; m += 120) ticks.push(m);
+    const n = nowMin();
+    return `<div class="ribbon" aria-hidden="true"><div class="ribbon-track">
+      ${list.map((s) => { const c = S.course(s.courseId); return `<button tabindex="-1" class="ribbon-block ${classState(s)}" data-color="${c.color}" data-action="session-view" data-id="${s.id}" style="right:${pos(U.toMin(s.start))}%;width:${pos(U.toMin(s.end)) - pos(U.toMin(s.start))}%"><span>${U.esc(c.name)}</span></button>`; }).join('')}
+      ${n >= lo && n <= hi ? `<i class="ribbon-now" style="right:${pos(n)}%"><b>الان</b></i>` : ''}
+    </div><div class="ribbon-ticks">${ticks.map((m) => `<span style="right:${pos(m)}%">${U.fa(m / 60)}</span>`).join('')}</div></div>`;
+  }
+
+  function todayPlan(list) {
+    if (!list.length) return C.empty('امروز کلاسی ندارید', 'وقت خوبی برای مرور درس‌ها یا استراحت است.', 'add-session', 'ثبت کلاس');
+    return `${ribbon(list)}<ol class="agenda">${list.map((s) => {
+      const c = S.course(s.courseId), st = classState(s);
+      return `<li class="agenda-item ${st}" data-color="${c.color}"><button data-action="session-view" data-id="${s.id}">
+        <span class="agenda-time"><b>${U.fa(s.start)}</b><small>${U.fa(s.end)}</small></span>
+        <span class="agenda-card"><span class="agenda-name">${U.esc(c.name)}${C.wkBadge(s.weekType)}${st === 'now' ? '<em>در حال برگزاری</em>' : st === 'past' ? '<em>برگزار شد</em>' : ''}</span>
+        <span class="agenda-info"><span>${I('user')}${U.esc(c.teacher || 'بدون نام استاد')}</span><span>${I('pin')}${U.esc(s.place || 'محل ثبت نشده')}</span></span></span></button></li>`;
+    }).join('')}</ol>`;
+  }
+
+  function weekStats() {
+    const t = J.today(), start = J.weekStart(t), end = J.addDays(start, 6), wd = J.weekday(t);
+    const due = S.state.tasks.filter((x) => x.due >= start && x.due <= end);
+    const classes = S.state.sessions.filter((s) => S.isActive(s, t));
+    const held = classes.filter((s) => s.day < wd || (s.day === wd && U.toMin(s.end) <= nowMin()));
+    const done = due.filter((x) => x.status === 'done').length;
+    const days = Array.from({ length: 7 }, (_, i) => {
+      const date = J.addDays(start, i), list = due.filter((x) => x.due === date);
+      return { i, date, total: list.length, done: list.filter((x) => x.status === 'done').length };
+    });
+    return { days, percent: U.pct(done + held.length, due.length + classes.length), done, total: due.length, held: held.length, classes: classes.length };
+  }
+
+  SF.pages.dashboard = {
+    title: 'داشبورد',
+    subtitle: () => J.fmtFull(J.today()),
+    /* هر ثانیه صدا زده می‌شود؛ اگر تاریخ عوض شده باشد true برمی‌گرداند */
+    tick() {
+      const h = document.getElementById('c-h');
+      if (!h) return false;
+      const d = new Date(), a = angles(d);
+      h.setAttribute('transform', rot(a.h));
+      document.getElementById('c-m').setAttribute('transform', rot(a.m));
+      document.getElementById('c-s').setAttribute('transform', rot(a.s));
+      const lcd = document.getElementById('lcd-time'), t = timeHtml(d);
+      if (lcd.innerHTML !== t) {
+        lcd.innerHTML = t;
+        const p = remainingPct();
+        document.getElementById('cap-day-fill').style.height = p + '%';
+        document.getElementById('cap-day-num').textContent = U.fa(p) + '٪';
+      }
+      return J.today() !== SF.ui.dashDate;
+    },
+    render() {
+      const st = S.state, today = J.today(), j = J.toJ(today), first = st.profile.name.trim().split(' ')[0];
+      SF.ui.dashDate = today;
+      const classes = S.sessionsOn(J.weekday(today), today), wk = S.weekInfo(today);
+      const dueToday = st.tasks.filter((t) => t.due === today);
+      const overdue = st.tasks.filter((t) => t.due < today && t.status !== 'done');
+      const order = { high: 0, medium: 1, low: 2 };
+      const todayList = [...dueToday].sort((a, b) => (a.status === 'done') - (b.status === 'done') || order[a.priority] - order[b.priority]);
+      const doneToday = dueToday.filter((t) => t.status === 'done').length, left = dueToday.length - doneToday;
+      const exams = S.upcomingExams().slice(0, 3);
+      const next = classes.find((s) => classState(s) !== 'past');
+      const w = weekStats(), yr = yearProgress(today), now = new Date(), h = now.getHours();
+      const hello = h < 5 ? 'شبت آروم' : h < 12 ? 'صبحت بخیر' : h < 17 ? 'روزت بخیر' : 'عصرت بخیر';
+      const quote = QUOTES[(j.d + j.m) % QUOTES.length];
+      const doneP = U.pct(doneToday, dueToday.length), restP = remainingPct();
+
+      return `<div class="row g-4 align-items-center dash-hero">
+        <div class="col-12 col-md-5 col-xl-4 clock-card">${clock()}</div>
+        <div class="col-12 col-md-7 col-xl-8"><div class="hello"><h2>سلام${first ? ' ' + U.esc(first) : ''}، ${hello}!</h2>
+          <p>${classes.length ? `امروز ${U.fa(classes.length)} کلاس` : 'امروز کلاسی نیست'}${left ? ` و ${U.fa(left)} کارِ باقی‌مانده داری.` : dueToday.length ? ' و همه‌ی کارهای امروز انجام شده.' : ' و کاری برای امروز ثبت نشده.'} آماده‌ای امروز رو مرتب‌تر پیش ببریم؟</p>
+          <q>${quote}</q>
+          ${wk ? `<div><span class="chip">${I('week')}هفته‌ی ${U.fa(wk.n)} ترم · هفته‌ی ${wk.parity === 'odd' ? 'فرد' : 'زوج'}</span></div>` : ''}
+          ${next ? `<div><span class="chip chip-course" data-color="${S.course(next.courseId).color}">${classState(next) === 'now' ? 'الان سر کلاس' : 'کلاس بعدی'}: ${U.esc(S.course(next.courseId).name)} · ${U.fa(next.start)}</span></div>` : ''}</div></div>
+      </div>
+      ${st.courses.length ? '' : `<div class="row g-4"><div class="col-12"><section class="panel start-panel"><h2 class="h2">از اینجا شروع کنید</h2>
+        <p class="muted">هنوز چیزی ثبت نکرده‌اید. همه‌ی اطلاعات را خودتان وارد می‌کنید و فقط در همین مرورگر ذخیره می‌شود.</p>
+        <div class="start-steps"><button class="btn btn-primary" data-action="add-course">${I('book')}۱. درس اضافه کنید</button><span class="btn btn-line disabled" aria-disabled="true">${I('week')}۲. ساعت کلاس‌ها را ثبت کنید</span><span class="btn btn-line disabled" aria-disabled="true">${I('tasks')}۳. تکلیف و امتحان بنویسید</span></div></section></div></div>`}
+      <div class="row g-4"><div class="col-12"><div class="digital">
+        <div class="lcd" role="timer" aria-label="ساعت دیجیتال"><b id="lcd-time">${timeHtml(now)}</b></div>
+        <div class="digital-day"><b>${J.WEEKDAYS[J.weekday(today)]}</b><span>${U.fa(j.y)}/${U.fa(U.pad(j.m))}/${U.fa(U.pad(j.d))}</span><span>${U.fa(j.d)} ${J.MONTHS[j.m - 1]}</span></div></div></div></div>
+
+      <div class="row row-cols-2 row-cols-lg-4 g-3" role="group" aria-label="دسترسی سریع">
+        ${[['add-task', 'tasks', 'افزودن تکلیف', 'lavender'], ['add-course', 'book', 'افزودن درس', 'sage'], ['add-session', 'week', 'ثبت کلاس', 'butter'], ['add-exam', 'exam', 'ثبت امتحان', 'rose']].map(([a, ic, l, col]) => `<div class="col"><button class="quick-btn" data-action="${a}" data-color="${col}"><span>${I(ic)}</span>${l}</button></div>`).join('')}
+      </div>
+
+      <div class="row g-4"><div class="col-12"><div class="year"><div class="year-head"><span>پیشرفت سال ${U.fa(yr.year)}</span><b>${U.fa(yr.percent)}٪</b></div>
+        <div class="year-track" role="progressbar" aria-valuenow="${yr.percent}" aria-valuemin="0" aria-valuemax="100" aria-label="گذشته از سال ${U.fa(yr.year)}"><div class="year-fill" style="width:${yr.percent}%"></div></div></div></div></div>
+
+      <div class="row g-4">
+        <div class="col-6 col-md-3"><div class="capsule" data-tone="sage" role="img" aria-label="باقی‌مانده امروز: ${U.fa(restP)} درصد"><h3>باقی‌مانده‌ی امروز</h3><div class="capsule-fill" id="cap-day-fill" style="height:${restP}%"></div><b id="cap-day-num">${U.fa(restP)}٪</b></div></div>
+        <div class="col-6 col-md-3"><div class="capsule" data-tone="lilac" role="img" aria-label="کارهای انجام‌شده‌ی امروز: ${U.fa(doneP)} درصد"><h3>کارهای انجام‌شده</h3><div class="capsule-fill" style="height:${doneP}%"></div><b>${U.fa(doneP)}٪</b></div></div>
+        <div class="col-12 col-md-6">${miniCalendar(today)}</div>
+      </div>
+
+      <div class="row g-4">
+        <div class="col-12 col-xl-7"><section class="panel h-100"><div class="panel-head"><h2 class="h2">برنامه امروز</h2><a class="btn btn-text" href="#schedule">برنامه هفتگی ${I('arrow')}</a></div>${todayPlan(classes)}</section></div>
+        <div class="col-12 col-xl-5"><section class="panel h-100"><div class="panel-head"><h2 class="h2">کارهای امروز</h2><button class="btn btn-soft btn-sm" data-action="add-task-today">${I('plus')}کار امروز</button></div>
+          ${todayList.length ? `<ul class="task-list">${todayList.map((t) => C.taskRow(t)).join('')}</ul>` : C.empty('کاری برای امروز نیست', 'اگر کاری در ذهنتان است، همین‌جا ثبتش کنید.')}
+          ${overdue.length ? `<div class="late"><h3 class="h3">جا مانده از روزهای قبل <span class="chip chip-danger">${U.fa(overdue.length)}</span></h3><ul class="task-list">${overdue.map((t) => C.taskRow(t)).join('')}</ul></div>` : ''}</section></div>
+      </div>
+
+      <div class="row g-4">
+        <div class="col-12 col-xl-6"><section class="panel h-100"><div class="panel-head"><h2 class="h2">امتحانات پیش رو</h2><a class="btn btn-text" href="#exams">همه ${I('arrow')}</a></div>
+          ${exams.length ? `<div class="exam-stack">${exams.map((e) => { const c = S.course(e.courseId), n = C.daysLeft(e.date); return `<a class="exam-mini" href="#exams" data-action="exam-focus" data-id="${e.id}" data-color="${c.color}"><div class="leaf"><small>${n > 1 ? 'مانده' : 'نزدیک'}</small><b>${n > 1 ? U.fa(n) : '!'}</b><small>${n > 1 ? 'روز' : C.daysText(n)}</small></div><div><b>${U.esc(c.name)}</b><span>${U.esc(e.title)}</span><span class="muted">${J.fmt(e.date)} · ${U.fa(e.time)}${e.place ? ' · ' + U.esc(e.place) : ''}</span><div class="bar"><i style="width:${C.prep(e)}%"></i></div></div></a>`; }).join('')}</div>` : C.empty('امتحانی در پیش نیست', '', 'add-exam', 'ثبت امتحان')}</section></div>
+        <div class="col-12 col-xl-6"><section class="panel h-100 week-panel"><div class="panel-head"><h2 class="h2">برنامه‌ی این هفته</h2></div>
+          <div class="week-top"><span>تکمیل برنامه هفتگی</span><b>${U.fa(w.percent)}٪</b></div>
+          <div class="week-jars">${w.days.map((d) => `<div class="jar ${d.date === today ? 'is-today' : ''}" title="${J.WEEKDAYS[d.i]}: ${U.fa(d.done)} از ${U.fa(d.total)} کار"><span><i style="height:${U.pct(d.done, d.total)}%"></i></span><small>${J.WEEKDAYS_SHORT[d.i]}</small></div>`).join('')}</div>
+          <p class="week-note">${U.fa(w.done)} از ${U.fa(w.total)} کار و ${U.fa(w.held)} از ${U.fa(w.classes)} کلاس این هفته · عقب‌افتاده: ${U.fa(overdue.length)}</p>
+          <div class="panel-head" style="margin-top:20px"><h2 class="h2">هدف‌های من</h2><button class="btn btn-text" data-action="add-goal">${I('plus')}هدف تازه</button></div>
+          ${st.goals.length ? `<div class="goal-list">${st.goals.map((g) => `<div class="goal" data-color="${g.color}"><button class="goal-title" data-action="goal-edit" data-id="${g.id}">${U.esc(g.title)}</button><span class="goal-num">${U.fa(g.value)} از ${U.fa(g.target)} ${U.esc(g.unit)}</span><div class="bar"><i style="width:${Math.min(100, U.pct(g.value, g.target))}%"></i></div><div class="goal-btns"><button data-action="goal-step" data-id="${g.id}" data-step="-1" aria-label="کم کردن" ${g.value <= 0 ? 'disabled' : ''}>−</button><button data-action="goal-step" data-id="${g.id}" data-step="1" aria-label="یکی اضافه کن">+</button></div></div>`).join('')}</div>` : C.empty('هنوز هدفی ندارید', 'یک هدف کوچک برای این هفته بگذارید.')}</section></div>
+      </div>`;
+    },
+  };
+})(window.SF);
+
+/* StudyFlow — برنامه هفتگی: جدول زمانی در دسکتاپ، فهرست روزانه در موبایل.
+   کلاس‌های «فقط فرد» و «فقط زوج» با نشان، طرح و برچسب مشخص می‌شوند. */
+(function (SF) {
+  const U = SF.u, J = SF.j, I = SF.icon, S = SF.store, C = SF.c;
+  const HOUR = 70;
+  const ui = () => SF.ui.sched || (SF.ui.sched = { mode: null, off: 0 });
+  const known = () => !!S.weekInfo(J.today());
+  const mode = () => (known() ? ui().mode || 'week' : 'all');
+  const anchor = () => J.addDays(J.weekStart(J.today()), (known() ? ui().off : 0) * 7);
+  const dateOf = (d) => J.addDays(anchor(), d);
+  /* کلاس‌های یک روز: در حالت «این هفته» فقط آنهایی که در همین هفته هستند */
+  const listOn = (d) => (mode() === 'week' ? S.sessionsOn(d, dateOf(d)) : S.sessionsOn(d));
+
+  function visibleDays() {
+    const base = [0, 1, 2, 3, 4];
+    [5, 6].forEach((d) => { if (S.state.prefs.showWeekend || S.sessionsOn(d).length) base.push(d); });
+    return base;
+  }
+  /* کلاس‌های هم‌زمان کنار هم قرار می‌گیرند */
+  function lanes(list) {
+    const ends = [];
+    const placed = list.map((s) => { let l = ends.findIndex((e) => e <= s.start); if (l < 0) l = ends.length; ends[l] = s.end; return { s, l }; });
+    return { placed, count: Math.max(1, ends.length) };
+  }
+
+  function grid(days) {
+    const all = S.state.sessions;
+    const lo = Math.min(8, ...all.map((s) => Math.floor(U.toMin(s.start) / 60)));
+    const hi = Math.max(18, ...all.map((s) => Math.ceil(U.toMin(s.end) / 60)));
+    const hours = Array.from({ length: hi - lo }, (_, i) => lo + i);
+    const cur = !known() || ui().off === 0, todayIdx = J.weekday(J.today());
+    return `<div class="tt" style="--cols:${days.length};--hour:${HOUR}px">
+      <div class="tt-corner"></div>${days.map((d) => `<div class="tt-day ${cur && d === todayIdx ? 'is-today' : ''}"><b>${J.WEEKDAYS[d]}</b><small>${J.fmt(dateOf(d))}</small></div>`).join('')}
+      <div class="tt-hours" style="height:${hours.length * HOUR}px">${hours.map((h) => `<span>${U.fa(U.pad(h))}:۰۰</span>`).join('')}</div>
+      ${days.map((d) => { const { placed, count } = lanes(listOn(d)); return `<div class="tt-col ${cur && d === todayIdx ? 'is-today' : ''}" style="height:${hours.length * HOUR}px">
+        ${hours.map((h) => `<button class="tt-slot" data-action="slot" data-day="${d}" data-hour="${h}" aria-label="ثبت کلاس ${J.WEEKDAYS[d]} ساعت ${U.fa(h)}">${I('plus')}</button>`).join('')}
+        ${placed.map(({ s, l }) => { const c = S.course(s.courseId), top = ((U.toMin(s.start) - lo * 60) / 60) * HOUR, height = ((U.toMin(s.end) - U.toMin(s.start)) / 60) * HOUR, wt = s.weekType || 'every';
+          return `<button class="tt-block ${height < 70 ? 'is-short' : ''}" data-color="${c.color}" data-wk="${wt}" data-action="session-view" data-id="${s.id}" style="top:${top + 2}px;height:${Math.max(30, height - 4)}px;right:calc(${(l / count) * 100}% + 3px);width:calc(${100 / count}% - 6px)">
+            <b>${U.esc(c.name)}</b>${C.wkBadge(wt)}<span class="tt-kind">${U.esc(s.title)} · ${U.fa(s.start)}–${U.fa(s.end)}</span><span>${U.esc(c.teacher)}</span><span>${U.esc(s.place)}</span></button>`; }).join('')}
+      </div>`; }).join('')}
+    </div>`;
+  }
+
+  function mobile(days) {
+    const today = J.weekday(J.today());
+    if (!days.includes(SF.ui.day)) SF.ui.day = days.includes(today) ? today : 0;
+    const list = listOn(SF.ui.day);
+    let prevEnd = null;
+    return `<div class="day-tabs" style="--cols:${days.length}" role="group" aria-label="انتخاب روز">${days.map((d) => `<button data-action="pick-day" data-day="${d}" aria-pressed="${d === SF.ui.day}" class="${d === today && (!known() || ui().off === 0) ? 'is-today' : ''}"><small>${J.WEEKDAYS_SHORT[d]}</small><b>${U.fa(J.toJ(dateOf(d)).d)}</b><span class="day-dots">${listOn(d).slice(0, 4).map((s) => `<i class="dot" data-color="${S.course(s.courseId).color}"></i>`).join('')}</span></button>`).join('')}</div>
+      <h3 class="h2" style="margin:14px 0 8px">${J.WEEKDAYS[SF.ui.day]}</h3>
+      ${list.length ? `<div class="day-list">${list.map((s) => {
+        const c = S.course(s.courseId), gap = prevEnd ? U.toMin(s.start) - U.toMin(prevEnd) : 0, wt = s.weekType || 'every'; prevEnd = s.end;
+        return `${gap >= 30 ? `<div class="day-gap">${U.fa(gap >= 60 ? Math.floor(gap / 60) + ' ساعت' + (gap % 60 ? ' و ' + (gap % 60) + ' دقیقه' : '') : gap + ' دقیقه')} فاصله</div>` : ''}
+        <button class="day-card" data-color="${c.color}" data-wk="${wt}" data-action="session-view" data-id="${s.id}"><span class="agenda-time"><b>${U.fa(s.start)}</b><small>${U.fa(s.end)}</small></span><span><b>${U.esc(c.name)} ${C.wkBadge(wt, true)}</b><small>${U.esc(s.title)} · ${U.esc(c.teacher)}</small><small>${U.esc(s.place)}</small></span></button>`; }).join('')}</div>` : C.empty('این روز کلاسی ندارید', mode() === 'week' ? 'در این هفته کلاسی در این روز برگزار نمی‌شود.' : '')}
+      <button class="btn btn-soft" style="width:100%;margin-top:12px" data-action="add-session-day">${I('plus')}ثبت کلاس در ${J.WEEKDAYS[SF.ui.day]}</button>`;
+  }
+
+  /* نوار هفته: شماره‌ی هفته‌ی ترم، فرد یا زوج بودن، جابه‌جایی بین هفته‌ها */
+  function weekBar() {
+    const sessions = S.state.sessions, mixed = sessions.some((s) => (s.weekType || 'every') !== 'every');
+    if (!known()) {
+      return mixed ? `<div class="wk-banner" role="status">${I('flag')}<span><b>تاریخ شروع ترم مشخص نیست.</b> برای اینکه برنامه بداند هر هفته فرد است یا زوج، <a href="#preferences">تاریخ شروع ترم را در تنظیمات وارد کنید</a>. تا آن موقع همه‌ی کلاس‌ها (ثابت، فرد و زوج) با هم نشان داده می‌شوند.</span></div>` : '';
+    }
+    const m = mode(), a = anchor(), info = S.weekInfo(a), cur = ui().off === 0;
+    const nums = info.n < 1 ? 'قبل از شروع ترم' : `هفته‌ی ${U.fa(info.n)} ترم`;
+    return `<div class="wkbar"><div class="cal-nav"><button class="iconbtn" data-action="sched-step" data-step="-1" aria-label="هفته‌ی قبل" ${m === 'all' ? 'disabled' : ''}>${I('chevR')}</button>
+      <div class="wk-now" data-wk="${info.parity}" aria-live="polite"><b>${m === 'all' ? 'همه‌ی هفته‌ها' : nums}</b><span>${m === 'all' ? 'ثابت + فرد + زوج' : `هفته‌ی ${info.parity === 'odd' ? 'فرد' : 'زوج'}${cur ? ' · هفته‌ی جاری' : ''}`}</span></div>
+      <button class="iconbtn" data-action="sched-step" data-step="1" aria-label="هفته‌ی بعد" ${m === 'all' ? 'disabled' : ''}>${I('chevL')}</button>
+      ${cur || m === 'all' ? '' : '<button class="btn btn-line btn-sm" data-action="sched-now">هفته‌ی جاری</button>'}</div>
+      <div class="seg" role="group" aria-label="نوع نمایش"><button data-action="sched-mode" data-mode="week" aria-pressed="${m === 'week'}">این هفته</button><button data-action="sched-mode" data-mode="all" aria-pressed="${m === 'all'}">همه‌ی هفته‌ها</button></div></div>`;
+  }
+
+  function legend() {
+    if (!S.state.sessions.some((s) => (s.weekType || 'every') !== 'every')) return '';
+    return `<div class="wk-legend" aria-label="راهنمای نشان‌ها"><span><i class="wk-sw" data-wk="every"></i>ثابت: هر هفته</span><span><i class="wk-sw" data-wk="odd"></i>${C.wkBadge('odd')} فقط هفته‌های فرد (راه‌راه)</span><span><i class="wk-sw" data-wk="even"></i>${C.wkBadge('even')} فقط هفته‌های زوج (نقطه‌دار)</span></div>`;
+  }
+
+  /* در حالت «این هفته»: کلاس‌هایی که این هفته برگزار نمی‌شوند */
+  function offList() {
+    if (mode() !== 'week') return '';
+    const off = S.state.sessions.filter((s) => !S.isActive(s, anchor())).sort((a, b) => a.day - b.day || a.start.localeCompare(b.start));
+    if (!off.length) return '';
+    return `<section class="panel wk-off"><h3 class="h3">این هفته برگزار نمی‌شود</h3><div class="wk-off-list">${off.map((s) => `<button class="chip" data-color="${S.course(s.courseId).color}" data-action="session-view" data-id="${s.id}">${U.esc(S.course(s.courseId).name)} · ${J.WEEKDAYS[s.day]} ${U.fa(s.start)} ${C.wkBadge(s.weekType)}</button>`).join('')}</div></section>`;
+  }
+
+  SF.pages.schedule = {
+    title: 'برنامه هفتگی',
+    subtitle: () => { const s = anchor(); return `هفته‌ی ${J.fmt(s)} تا ${J.fmt(J.addDays(s, 6))}`; },
+    render() {
+      const days = visibleDays(), shown = days.flatMap((d) => listOn(d));
+      const total = shown.reduce((a, s) => a + U.toMin(s.end) - U.toMin(s.start), 0);
+      return `<div class="toolbar"><div class="legend">${S.state.courses.map((c) => `<a href="#course-${c.id}" data-color="${c.color}"><i class="dot"></i>${U.esc(c.name)}</a>`).join('')}</div>
+        <span class="muted">${U.fa(shown.length)} کلاس · ${U.fa(Math.round((total / 60) * 10) / 10).replace('.', '٫')} ساعت ${mode() === 'week' ? 'در این هفته' : 'در کل'}</span>
+        <button class="btn btn-primary" data-action="add-session">${I('plus')}افزودن کلاس</button></div>
+        ${weekBar()}${legend()}
+        <section class="panel tt-wrap">${grid(days)}<p class="muted tt-hint">برای ثبت سریع، روی خانه‌ی خالی بزنید. برای ویرایش یا حذف، کلاس را انتخاب کنید.</p></section>
+        <section class="tt-mobile">${mobile(days)}</section>${offList()}`;
+    },
+  };
+})(window.SF);
+
+/* StudyFlow — درس‌های من */
+(function (SF) {
+  const U = SF.u, J = SF.j, I = SF.icon, S = SF.store, C = SF.c;
+
+  const times = (id) => S.state.sessions.filter((s) => s.courseId === id).sort((a, b) => a.day - b.day || a.start.localeCompare(b.start));
+
+  SF.pages.courses = {
+    title: 'درس‌های من',
+    subtitle: () => `${U.fa(S.state.courses.length)} درس · ${U.fa(S.state.courses.reduce((a, c) => a + +c.units, 0))} واحد این ترم`,
+    render() {
+      const list = S.state.courses;
+      return `<div class="toolbar"><p class="muted">هر درس مثل یک دفترچه است؛ بازش کنید تا کلاس‌ها، تکالیف، امتحان‌ها و یادداشت‌هایش را ببینید.</p><button class="btn btn-primary" data-action="add-course">${I('plus')}افزودن درس</button></div>
+      <div class="row row-cols-1 row-cols-md-2 row-cols-xl-3 g-4 pt-2">${list.map((c) => {
+        const tasks = S.state.tasks.filter((t) => t.courseId === c.id), done = tasks.filter((t) => t.status === 'done').length;
+        const exam = S.upcomingExams().find((e) => e.courseId === c.id);
+        return `<div class="col"><a class="notebook h-100" data-color="${c.color}" href="#course-${c.id}">
+          <span class="nb-tab">${U.fa(c.units)} واحد</span>
+          <span class="nb-cover"><h2>${U.esc(c.name)}</h2><span>${U.esc(c.teacher || 'نام استاد ثبت نشده')}</span></span>
+          <span class="nb-page"><span class="nb-times">${times(c.id).map((s) => `<span class="chip">${J.WEEKDAYS[s.day]} ${U.fa(s.start)}${C.wkBadge(s.weekType)}</span>`).join('') || '<span class="muted">ساعت کلاس ثبت نشده</span>'}</span>
+            <span class="nb-stats"><span>${U.fa(tasks.length - done)} تکلیف باز</span><span>${exam ? `امتحان: ${C.daysText(C.daysLeft(exam.date))}` : 'بدون امتحان پیش رو'}</span></span>
+            <span class="bar" title="پیشرفت تکالیف"><i style="width:${U.pct(done, tasks.length)}%"></i></span></span></a></div>`;
+      }).join('')}
+      <div class="col"><button class="notebook-new w-100 h-100" data-action="add-course">${I('plus')}<b>دفترچه‌ی تازه</b><span>افزودن درس</span></button></div></div>`;
+    },
+  };
+
+  SF.pages.course = {
+    title: 'جزئیات درس', nav: 'courses',
+    subtitle: () => 'درس‌های من',
+    render(id) {
+      const c = S.find('courses', id);
+      if (!c) return C.empty('این درس پیدا نشد', 'ممکن است حذف شده باشد.') + '<p><a class="btn btn-soft" href="#courses">بازگشت به درس‌ها</a></p>';
+      const tasks = S.state.tasks.filter((t) => t.courseId === id).sort((a, b) => (a.status === 'done') - (b.status === 'done') || a.due.localeCompare(b.due));
+      const exams = S.state.exams.filter((e) => e.courseId === id).sort((a, b) => a.date.localeCompare(b.date));
+      return `<a class="btn btn-text" href="#courses">${I('chevR')}همه‌ی درس‌ها</a>
+      <section class="course-hero" data-color="${c.color}"><div><h2>${U.esc(c.name)}</h2><p>${U.esc(c.teacher || 'نام استاد ثبت نشده')} · ${U.fa(c.units)} واحد</p>${c.desc ? `<p class="course-desc">${U.esc(c.desc)}</p>` : ''}</div>
+        <div class="course-actions"><button class="btn btn-line" data-action="course-edit" data-id="${id}">${I('edit')}ویرایش</button><button class="btn btn-danger" data-action="course-delete" data-id="${id}">${I('trash')}حذف درس</button></div></section>
+      <div class="row g-4">
+        <div class="col-12 col-lg-7"><section class="panel h-100"><div class="panel-head"><h2 class="h2">ساعت‌های کلاس</h2><button class="btn btn-soft btn-sm" data-action="course-add-session" data-id="${id}">${I('plus')}کلاس</button></div>
+          ${times(id).map((s) => `<button class="row-link" data-action="session-view" data-id="${s.id}"><b>${J.WEEKDAYS[s.day]}${C.wkBadge(s.weekType, true)}</b><span>${U.fa(s.start)} تا ${U.fa(s.end)}</span><small>${U.esc(s.title)}${s.place ? ' · ' + U.esc(s.place) : ''}</small></button>`).join('') || C.empty('هنوز کلاسی ثبت نشده', '')}
+        </section></div>
+        <div class="col-12 col-lg-5"><section class="sticky-note h-100"><label class="h2" for="course-notes">یادداشت‌های درس</label><textarea id="course-notes" data-input="course-notes" data-id="${id}" placeholder="هرچه می‌خواهید درباره‌ی این درس یادتان بماند…">${U.esc(c.notes)}</textarea><small>خودکار ذخیره می‌شود</small></section></div>
+        <div class="col-12"><section class="panel"><div class="panel-head"><h2 class="h2">تکالیف این درس</h2><button class="btn btn-soft btn-sm" data-action="course-add-task" data-id="${id}">${I('plus')}تکلیف</button></div>
+          ${tasks.length ? `<ul class="task-list">${tasks.map((t) => C.taskRow(t)).join('')}</ul>` : C.empty('تکلیفی ندارید', '')}</section></div>
+        <div class="col-12"><section class="panel"><div class="panel-head"><h2 class="h2">امتحانات این درس</h2><button class="btn btn-soft btn-sm" data-action="course-add-exam" data-id="${id}">${I('plus')}امتحان</button></div>
+          ${exams.map((e) => `<a class="row-link" href="#exams" data-action="exam-focus" data-id="${e.id}"><b>${U.esc(e.title)}</b><span>${J.fmt(e.date)} · ${U.fa(e.time)}</span><small>${C.daysText(C.daysLeft(e.date))} · آمادگی ${U.fa(C.prep(e))}٪</small></a>`).join('') || C.empty('امتحانی ثبت نشده', '')}</section></div>
+      </div>`;
+    },
+  };
+})(window.SF);
+
+/* StudyFlow — تکالیف و وظایف */
+(function (SF) {
+  const U = SF.u, J = SF.j, I = SF.icon, S = SF.store, C = SF.c;
+  const ORDER = { high: 0, medium: 1, low: 2 };
+  const byDue = (a, b) => (a.due + a.time).localeCompare(b.due + b.time);
+  const TABS = {
+    all: ['همه', () => true],
+    today: ['امروز', (t) => t.due === J.today()],
+    late: ['عقب‌افتاده', (t) => S.isOverdue(t)],
+    upcoming: ['آینده', (t) => t.status !== 'done' && t.due > J.today()],
+    done: ['انجام‌شده', (t) => t.status === 'done'],
+  };
+  const SORTS = { due: ['مهلت (نزدیک‌ترین)', byDue], priority: ['اولویت', (a, b) => ORDER[a.priority] - ORDER[b.priority] || byDue(a, b)], created: ['تاریخ ثبت (جدیدترین)', (a, b) => b.created.localeCompare(a.created)] };
+
+  const options = (entries, sel) => entries.map(([v, l]) => `<option value="${v}" ${v === sel ? 'selected' : ''}>${U.esc(l)}</option>`).join('');
+  const listHtml = (items) => `<ul class="task-list">${items.map((t) => C.taskRow(t, { full: true })).join('')}</ul>`;
+
+  function results() {
+    const f = SF.ui.tasks, q = f.q.trim();
+    const items = S.state.tasks.filter((t) => TABS[f.tab][1](t) && (!f.course || t.courseId === f.course) && (!f.priority || t.priority === f.priority) && (!f.status || t.status === f.status) && (!q || (t.title + ' ' + t.desc).includes(q))).sort(SORTS[f.sort][1]);
+    if (!items.length) {
+      const filtered = f.course || f.priority || f.status || q;
+      return filtered ? C.empty('تکلیفی با این فیلترها پیدا نشد', 'فیلترها را تغییر دهید یا پاک کنید.') + '<p style="text-align:center;margin-top:10px"><button class="btn btn-line btn-sm" data-action="task-clear">پاک کردن فیلترها</button></p>'
+        : C.empty(f.tab === 'late' ? 'هیچ کار عقب‌افتاده‌ای ندارید' : 'این فهرست خالی است', f.tab === 'late' ? 'همه‌چیز سر وقت پیش رفته.' : '', 'add-task', 'افزودن تکلیف');
+    }
+    if (f.tab !== 'all' || f.sort !== 'due') return listHtml(items);
+    const t = J.today();
+    const groups = [['عقب‌افتاده', (x) => S.isOverdue(x), 'late'], ['امروز', (x) => x.status !== 'done' && x.due === t && !S.isOverdue(x), ''], ['پیش رو', (x) => x.status !== 'done' && x.due > t, ''], ['انجام‌شده', (x) => x.status === 'done', 'done']];
+    return groups.map(([label, test, cls]) => { const g = items.filter(test); return g.length ? `<div class="task-group ${cls}"><h3 class="h3">${label}<span class="chip ${cls === 'late' ? 'chip-danger' : ''}">${U.fa(g.length)}</span></h3>${listHtml(g)}</div>` : ''; }).join('');
+  }
+
+  SF.pages.tasks = {
+    title: 'تکالیف',
+    subtitle: () => `${U.fa(S.state.tasks.filter((t) => t.status !== 'done').length)} کار باز`,
+    results,
+    render() {
+      const f = SF.ui.tasks, courses = S.state.courses.map((c) => [c.id, c.name]);
+      return `<form class="quick-task" data-submit="quick-task"><div class="row g-2 align-items-center">
+        <div class="col-12 col-lg"><label class="sr" for="qt-title">عنوان تکلیف</label><input class="form-control input" id="qt-title" name="title" placeholder="تکلیف تازه را بنویسید و Enter بزنید…" autocomplete="off" required></div>
+        <div class="col-6 col-lg-3"><label class="sr" for="qt-course">درس</label><select class="form-select input" id="qt-course" name="courseId">${options(courses, f.course)}</select></div>
+        <div class="col-6 col-lg-2"><label class="sr" for="qt-due">مهلت</label><select class="form-select input" id="qt-due" name="due">${options([['0', 'امروز'], ['1', 'فردا'], ['3', 'سه روز دیگر'], ['7', 'هفته‌ی بعد']], '1')}</select></div>
+        <div class="col-6 col-lg-auto"><button class="btn btn-primary w-100" type="submit">${I('plus')}ثبت سریع</button></div>
+        <div class="col-6 col-lg-auto"><button class="btn btn-line w-100" type="button" data-action="add-task">با جزئیات</button></div></div></form>
+      <div class="tabs" role="group" aria-label="دسته‌بندی تکالیف">${Object.entries(TABS).map(([k, [label, test]]) => `<button data-action="task-tab" data-tab="${k}" aria-pressed="${f.tab === k}">${label}<span class="${k === 'late' && S.state.tasks.some(test) ? 'is-late' : ''}">${U.fa(S.state.tasks.filter(test).length)}</span></button>`).join('')}</div>
+      <section class="panel"><div class="row g-2 mb-3">
+        <div class="col-12 col-lg-4"><div class="search-field">${I('search')}<label class="sr" for="tf-q">جستجو</label><input class="form-control input" id="tf-q" type="search" data-input="task-search" value="${U.esc(f.q)}" placeholder="جستجو در تکالیف"></div></div>
+        <div class="col-6 col-lg-2"><select class="form-select input" aria-label="فیلتر درس" data-change="task-filter" data-key="course">${options([['', 'همه‌ی درس‌ها'], ...courses], f.course)}</select></div>
+        <div class="col-6 col-lg-2"><select class="form-select input" aria-label="فیلتر اولویت" data-change="task-filter" data-key="priority">${options([['', 'همه‌ی اولویت‌ها'], ...Object.entries(C.PRIORITY)], f.priority)}</select></div>
+        <div class="col-6 col-lg-2"><select class="form-select input" aria-label="فیلتر وضعیت" data-change="task-filter" data-key="status">${options([['', 'همه‌ی وضعیت‌ها'], ...Object.entries(C.STATUS)], f.status)}</select></div>
+        <div class="col-6 col-lg-2"><select class="form-select input" aria-label="مرتب‌سازی" data-change="task-filter" data-key="sort">${options(Object.entries(SORTS).map(([k, v]) => [k, 'ترتیب: ' + v[0]]), f.sort)}</select></div>
+      </div><div id="task-results" aria-live="polite">${results()}</div></section>`;
+    },
+  };
+})(window.SF);
+
+/* StudyFlow — امتحانات و شمارش معکوس */
+(function (SF) {
+  const U = SF.u, J = SF.j, I = SF.icon, S = SF.store, C = SF.c;
+
+  const target = (e) => { const d = J.parse(e.date), [h, m] = e.time.split(':').map(Number); d.setHours(h, m, 0, 0); return d.getTime(); };
+  function countdownParts(ms) {
+    const t = Math.max(0, Math.floor(ms / 1000));
+    return [Math.floor(t / 86400), Math.floor((t % 86400) / 3600), Math.floor((t % 3600) / 60), t % 60];
+  }
+  function countdown(e) {
+    const left = target(e) - Date.now();
+    if (left <= 0) return '<p class="count-over">زمان شروع این امتحان گذشته است.</p>';
+    return `<div class="countdown" data-countdown="${target(e)}" role="timer">${countdownParts(left).map((v, i) => `<div><b>${U.fa(U.pad(v))}</b><small>${['روز', 'ساعت', 'دقیقه', 'ثانیه'][i]}</small></div>`).join('<i>:</i>')}</div>`;
+  }
+  function tick() {
+    document.querySelectorAll('[data-countdown]').forEach((el) => {
+      const parts = countdownParts(+el.dataset.countdown - Date.now());
+      el.querySelectorAll('b').forEach((b, i) => { b.textContent = U.fa(U.pad(parts[i])); });
+    });
+  }
+
+  function detail(e) {
+    const c = S.course(e.courseId), done = e.checklist.filter((x) => x.done).length, past = e.date < J.today();
+    return `<section class="exam-focus" data-color="${c.color}">
+      <div class="exam-banner"><div class="exam-banner-top">${C.courseChip(e.courseId)}<div><button class="iconbtn" data-action="exam-edit" data-id="${e.id}" aria-label="ویرایش امتحان">${I('edit')}</button><button class="iconbtn" data-action="exam-delete" data-id="${e.id}" aria-label="حذف امتحان">${I('trash')}</button></div></div>
+        <h2>${U.esc(e.title)}</h2>
+        <div class="exam-facts"><span>${I('calendar')}${J.fmtFull(e.date)}</span><span>${I('clock')}ساعت ${U.fa(e.time)}</span><span>${I('pin')}${U.esc(e.place || 'محل ثبت نشده')}</span></div>
+        ${past ? '<p class="count-over">این امتحان برگزار شده است.</p>' : countdown(e)}
+        ${e.desc ? `<p class="exam-desc">${U.esc(e.desc)}</p>` : ''}</div>
+      <div class="row g-4">
+        <div class="col-12 col-xl-7"><div class="panel h-100"><div class="panel-head"><h3 class="h2">چک‌لیست آمادگی</h3><span class="chip chip-course">${U.fa(done)} از ${U.fa(e.checklist.length)}</span></div>
+          <div class="bar"><i style="width:${C.prep(e)}%"></i></div>
+          <ul class="task-list">${e.checklist.map((k) => `<li class="task ${k.done ? 'is-done' : ''} ${SF.ui.justDone === k.id ? 'just-done' : ''}"><button class="check" data-action="check-toggle" data-id="${e.id}" data-item="${k.id}" data-status="${k.done ? 'done' : 'todo'}" aria-pressed="${k.done}" aria-label="${U.esc(k.text)}">${I('check')}</button><div class="task-main"><span class="task-title">${U.esc(k.text)}</span></div><button class="iconbtn" data-action="check-remove" data-id="${e.id}" data-item="${k.id}" aria-label="حذف مورد">${I('close')}</button></li>`).join('')}</ul>
+          <form class="inline-add" data-submit="check-add" data-id="${e.id}"><label class="sr" for="ck-new">مورد تازه</label><input class="form-control input" id="ck-new" name="text" placeholder="مورد تازه برای آمادگی…" autocomplete="off" required><button class="btn btn-soft" type="submit">افزودن</button></form></div></div>
+        <div class="col-12 col-xl-5"><div class="sticky-note h-100"><label class="h2" for="exam-notes">یادداشت</label><textarea id="exam-notes" data-input="exam-notes" data-id="${e.id}" placeholder="نکته‌هایی که نباید فراموش شوند…">${U.esc(e.notes)}</textarea><small>خودکار ذخیره می‌شود</small></div></div>
+      </div></section>`;
+  }
+
+  const card = (e, sel) => { const c = S.course(e.courseId), n = C.daysLeft(e.date); return `<button class="exam-pick ${n >= 0 && n <= 7 ? 'is-near' : ''}" data-color="${c.color}" data-action="exam-select" data-id="${e.id}" aria-pressed="${sel}">
+    <span class="leaf"><small>${J.MONTHS[J.toJ(e.date).m - 1]}</small><b>${U.fa(J.toJ(e.date).d)}</b></span><span class="exam-pick-text"><b>${U.esc(e.title)}</b><small>${U.esc(c.name)}</small><span class="chip ${n >= 0 && n <= 7 ? 'chip-danger' : ''}">${C.daysText(n)}</span></span></button>`; };
+
+  SF.pages.exams = {
+    title: 'امتحانات',
+    subtitle: () => `${U.fa(S.upcomingExams().length)} امتحان پیش رو`,
+    tick,
+    render() {
+      const up = S.upcomingExams(), past = S.state.exams.filter((e) => e.date < J.today()).sort((a, b) => b.date.localeCompare(a.date));
+      const current = S.find('exams', SF.ui.exam) || up[0] || past[0];
+      const near = up.filter((e) => C.daysLeft(e.date) <= 7).length;
+      return `<div class="toolbar"><p class="muted">${near ? `${U.fa(near)} امتحان تا هفت روز آینده برگزار می‌شود.` : 'تا هفت روز آینده امتحانی ندارید.'}</p><button class="btn btn-primary" data-action="add-exam">${I('plus')}ثبت امتحان</button></div>
+      ${current ? `<div class="row g-4"><div class="col-12 col-lg-4 col-xl-3"><div class="exam-list"><h3 class="h3">پیش رو</h3>${up.map((e) => card(e, e.id === current.id)).join('') || '<p class="muted">امتحانی در پیش نیست.</p>'}${past.length ? `<h3 class="h3" style="margin-top:10px">برگزارشده</h3>${past.map((e) => card(e, e.id === current.id)).join('')}` : ''}</div></div><div class="col-12 col-lg-8 col-xl-9" id="exam-detail">${detail(current)}</div></div>` : C.empty('هنوز امتحانی ثبت نشده', 'با ثبت امتحان، شمارش معکوس آن شروع می‌شود.', 'add-exam', 'ثبت امتحان')}`;
+    },
+  };
+})(window.SF);
+
+/* StudyFlow — تقویم شمسی ماهانه و هفتگی */
+(function (SF) {
+  const U = SF.u, J = SF.j, I = SF.icon, S = SF.store, C = SF.c;
+  const TYPES = { class: ['کلاس', 'book'], task: ['تکلیف', 'tasks'], deadline: ['مهلت پروژه', 'flag'], exam: ['امتحان', 'exam'], event: ['رویداد مهم', 'star'] };
+  const visible = (date) => S.eventsOn(date).filter((e) => !SF.ui.cal.hidden[e.type]);
+
+  const eventRow = (e) => `<button class="ev-row ${e.done ? 'is-done' : ''}" data-type="${e.type}" data-action="event-view" data-kind="${e.type}" data-id="${e.id}">
+    <span class="ev-icon">${I(TYPES[e.type][1])}</span><span><b>${U.esc(e.title)}</b><small>${TYPES[e.type][0]}${e.weekType && e.weekType !== 'every' ? ' ' + C.wkBadge(e.weekType) : ''}${e.time ? ' · ' + U.fa(e.time) : ''}${e.end ? ' تا ' + U.fa(e.end) : ''}${e.done ? ' · انجام شده' : ''}</small></span></button>`;
+
+  function month() {
+    const { y, m, selected } = SF.ui.cal;
+    const first = J.fromJ(y, m, 1), len = J.monthLength(y, m), lead = J.weekday(first);
+    const cells = Math.ceil((lead + len) / 7) * 7;
+    return `<div class="cal-grid" role="grid">${J.WEEKDAYS.map((d, i) => `<div class="cal-head" role="columnheader"><span class="long">${d}</span><span class="short">${J.WEEKDAYS_SHORT[i]}</span></div>`).join('')}
+      ${Array.from({ length: cells }, (_, i) => {
+        const date = J.addDays(first, i - lead), j = J.toJ(date), out = j.m !== m, list = visible(date);
+        const main = list.filter((e) => e.type !== 'class'), classes = list.length - main.length;
+        return `<button class="cal-cell ${out ? 'is-out' : ''} ${date === J.today() ? 'is-today' : ''} ${J.weekday(date) === 6 ? 'is-friday' : ''}" role="gridcell" data-action="cal-day" data-date="${date}" aria-selected="${date === selected}" aria-label="${J.fmtFull(date)}، ${U.fa(list.length)} مورد">
+          <span class="cal-num">${U.fa(j.d)}</span>
+          <span class="cal-pills">${main.slice(0, 2).map((e) => `<span class="cal-pill ${e.done ? 'is-done' : ''}" data-type="${e.type}">${U.esc(e.title)}</span>`).join('')}${main.length > 2 ? `<small>+${U.fa(main.length - 2)} مورد دیگر</small>` : ''}</span>
+          <span class="cal-marks">${main.slice(0, 3).map((e) => `<i data-type="${e.type}"></i>`).join('')}</span>
+          ${classes ? `<span class="cal-classes"><i data-type="class"></i>${U.fa(classes)}<span> کلاس</span></span>` : ''}</button>`;
+      }).join('')}</div>`;
+  }
+
+  function week() {
+    const start = J.weekStart(SF.ui.cal.selected);
+    return `<div class="cal-week">${Array.from({ length: 7 }, (_, i) => {
+      const date = J.addDays(start, i), list = visible(date);
+      return `<div class="cal-week-day ${date === J.today() ? 'is-today' : ''}"><button class="cal-week-head" data-action="cal-day" data-date="${date}" aria-pressed="${date === SF.ui.cal.selected}"><b>${J.WEEKDAYS[i]}</b><span>${J.fmt(date)}</span></button><div>${list.map(eventRow).join('') || '<span class="muted cal-free">آزاد</span>'}</div></div>`;
+    }).join('')}</div>`;
+  }
+
+  SF.pages.calendar = {
+    title: 'تقویم',
+    subtitle: () => 'کلاس‌ها، تکالیف، امتحانات و رویدادها در یک نگاه',
+    TYPES,
+    step(dir) {
+      const cal = SF.ui.cal;
+      if (cal.mode === 'week') { cal.selected = J.addDays(cal.selected, dir * 7); const j = J.toJ(cal.selected); cal.y = j.y; cal.m = j.m; return; }
+      cal.m += dir;
+      if (cal.m > 12) { cal.m = 1; cal.y++; }
+      if (cal.m < 1) { cal.m = 12; cal.y--; }
+      const now = J.toJ(J.today());
+      cal.selected = now.y === cal.y && now.m === cal.m ? J.today() : J.fromJ(cal.y, cal.m, 1);
+    },
+    render() {
+      const cal = SF.ui.cal, ws = J.weekStart(cal.selected);
+      const heading = cal.mode === 'month' ? `${J.MONTHS[cal.m - 1]} ${U.fa(cal.y)}` : `${J.fmt(ws)} تا ${J.fmt(J.addDays(ws, 6))}`;
+      const unit = cal.mode === 'month' ? 'ماه' : 'هفته';
+      return `<div class="toolbar cal-toolbar"><div class="cal-nav"><button class="iconbtn" data-action="cal-step" data-step="-1" aria-label="${unit} قبل">${I('chevR')}</button><h2 class="h2" aria-live="polite">${heading}</h2><button class="iconbtn" data-action="cal-step" data-step="1" aria-label="${unit} بعد">${I('chevL')}</button><button class="btn btn-line btn-sm" data-action="cal-today">امروز</button></div>
+        <div class="seg" role="group" aria-label="نوع نمایش"><button data-action="cal-mode" data-mode="month" aria-pressed="${cal.mode === 'month'}">ماهانه</button><button data-action="cal-mode" data-mode="week" aria-pressed="${cal.mode === 'week'}">هفتگی</button></div>
+        <button class="btn btn-primary" data-action="add-event">${I('plus')}رویداد</button></div>
+      <div class="cal-filters" role="group" aria-label="نمایش انواع رویداد">${Object.entries(TYPES).map(([k, [l, ic]]) => `<button data-type="${k}" data-action="cal-filter" data-kind="${k}" aria-pressed="${!cal.hidden[k]}">${I(ic)}${l}</button>`).join('')}</div>
+      <div class="row g-4 cal-layout ${cal.mode}"><div class="col-12 ${cal.mode === 'month' ? 'col-xl-8' : ''}"><section class="panel cal-main">${cal.mode === 'month' ? month() : week()}</section></div>
+        <div class="col-12 col-xl-4 cal-side-col"><aside class="panel cal-side h-100"><div class="panel-head"><div><h2 class="h2">${J.fmt(cal.selected)}</h2><span class="muted">${J.WEEKDAYS[J.weekday(cal.selected)]} · ${J.relative(cal.selected)}</span></div><button class="iconbtn" data-action="add-event-day" aria-label="افزودن رویداد در این روز">${I('plus')}</button></div>
+          <div class="ev-list">${visible(cal.selected).map(eventRow).join('') || C.empty('برای این روز چیزی ثبت نشده', '')}</div></aside></div></div>`;
+    },
+  };
+})(window.SF);
+
+/* StudyFlow — پروفایل و تنظیمات */
+(function (SF) {
+  const U = SF.u, I = SF.icon, S = SF.store;
+  const input = (key, label, value, type) => `<div class="field"><label for="p-${key}">${label}</label><input class="form-control input" id="p-${key}" placeholder="${U.esc(label)}" name="${key}" type="${type || 'text'}" value="${U.esc(value)}" ${type === 'email' ? 'dir="ltr"' : ''}></div>`;
+  const toggle = (key, title, text, on) => `<label class="switch"><span><b>${title}</b><small>${text}</small></span><input type="checkbox" data-change="pref-toggle" data-key="${key}" ${on ? 'checked' : ''}></label>`;
+  const seg = (key, value, items, label) => `<div class="field"><span class="label">${label}</span><div class="seg" role="group" aria-label="${label}">${items.map(([v, l]) => `<button type="button" data-action="pref-set" data-key="${key}" data-value="${v}" aria-pressed="${value === v}">${l}</button>`).join('')}</div></div>`;
+
+  const wkNow = () => { const w = SF.store.weekInfo(SF.j.today()); return w ? `<span class="chip">هفته‌ی ${U.fa(w.n)} ترم · هفته‌ی ${w.parity === 'odd' ? 'فرد' : 'زوج'}</span>` : '<span class="chip chip-warn">تاریخ ترم ثبت نشده</span>'; };
+
+  SF.pages.preferences = {
+    title: 'تنظیمات',
+    subtitle: () => 'پروفایل و ترجیحات شما',
+    render() {
+      const { profile: p, prefs: f, courses } = S.state;
+      return `<section class="id-card"><div class="avatar">${U.esc(p.name.trim().charAt(0) || '؟')}</div><div><h2>${U.esc(p.name || 'نام خود را وارد کنید')}</h2><p>${U.esc([p.major, p.university].filter(Boolean).join(' · ') || 'رشته و دانشگاه را در فرم پایین بنویسید')}</p></div>
+        <dl><div><dt>شماره دانشجویی</dt><dd>${U.esc(p.studentId || '—')}</dd></div><div><dt>ترم جاری</dt><dd>${U.esc(p.term || '—')}</dd></div><div><dt>واحدها</dt><dd>${U.fa(courses.reduce((a, c) => a + +c.units, 0))}</dd></div></dl></section>
+      <div class="row g-4">
+        <div class="col-12 col-lg-6"><section class="panel h-100 settings-profile"><div class="panel-head"><h2 class="h2">اطلاعات دانشجویی</h2></div>
+          <form data-submit="profile" class="stack">${input('name', 'نام و نام خانوادگی', p.name)}<div class="field-row">${input('major', 'رشته', p.major)}${input('university', 'دانشگاه', p.university)}</div><div class="field-row">${input('studentId', 'شماره دانشجویی', p.studentId)}${input('term', 'ترم', p.term)}</div>${input('email', 'ایمیل', p.email, 'email')}<div><button class="btn btn-primary" type="submit">ذخیره پروفایل</button></div></form></section></div>
+        <div class="col-12 col-lg-6"><section class="panel h-100"><div class="panel-head"><h2 class="h2">ظاهر</h2></div><div class="stack">
+          ${seg('theme', f.theme, [['auto', 'خودکار'], ['light', 'روشن'], ['dark', 'تیره']], 'حالت نمایش')}
+          ${seg('accent', f.accent, [['plum', 'بنفش'], ['sage', 'مریم‌گلی'], ['rose', 'صورتی']], 'رنگ تأکیدی')}
+          <div>${toggle('compact', 'چیدمان فشرده', 'فاصله‌ها کمتر می‌شود', f.compact)}${toggle('motion', 'انیمیشن‌ها', 'حرکت‌های کوتاه هنگام انجام کارها', f.motion)}</div></div></section></div>
+        <div class="col-12 col-lg-6"><section class="panel h-100"><div class="panel-head"><h2 class="h2">اعلان‌ها</h2></div>
+          ${toggle('notify.deadlines', 'مهلت تکالیف', 'کارهای امروز و عقب‌افتاده', f.notify.deadlines)}${toggle('notify.exams', 'امتحانات نزدیک', 'از هفت روز قبل', f.notify.exams)}${toggle('notify.classes', 'کلاس‌های امروز', 'کلاس‌های باقی‌مانده‌ی امروز', f.notify.classes)}${toggle('notify.weekly', 'مرور هفتگی', 'با راه‌اندازی سرور فعال می‌شود', f.notify.weekly)}
+          <p class="muted note">در این نمونه، اعلان‌ها فقط داخل برنامه و زیر دکمه‌ی زنگ نمایش داده می‌شوند.</p></section></div>
+        <div class="col-12 col-lg-6"><section class="panel h-100"><div class="panel-head"><h2 class="h2">ترجیحات</h2></div>${toggle('showWeekend', 'نمایش پنجشنبه و جمعه', 'در برنامه هفتگی؛ اگر کلاس داشته باشند همیشه دیده می‌شوند', f.showWeekend)}</section></div>
+        <div class="col-12"><section class="panel term-panel"><div class="panel-head"><h2 class="h2">هفته‌های ترم (فرد و زوج)</h2>${wkNow()}</div>
+          <p class="muted note">بعضی درس‌ها یک جلسه‌ی ثابت دارند و یک جلسه که فقط در هفته‌های فرد یا فقط در هفته‌های زوج برگزار می‌شود. تاریخ اولین روز ترم را بدهید؛ هفته‌ای (شنبه تا جمعه) که این تاریخ در آن است، هفته‌ی اول حساب می‌شود.</p>
+          <form data-submit="term" class="stack">
+            ${SF.forms.fieldHtml({ name: 'termStart', label: 'تاریخ شروع ترم', type: 'jdate' }, { termStart: f.termStart || '' })}
+            ${SF.forms.fieldHtml({ name: 'firstWeek', label: 'هفته‌ی اول ترم', type: 'segmented', options: [['odd', 'فرد'], ['even', 'زوج']] }, { firstWeek: f.firstWeek || 'odd' })}
+            <div class="term-btns"><button class="btn btn-primary" type="submit">ذخیره</button>${f.termStart ? '<button class="btn btn-line" type="button" data-action="term-clear">پاک کردن تاریخ ترم</button>' : ''}</div></form></section></div>
+        <div class="col-12 col-lg-6"><section class="panel h-100"><div class="panel-head"><h2 class="h2">حساب و داده‌ها</h2></div><p class="muted note">همه‌ی اطلاعات فقط در همین مرورگر ذخیره می‌شود و با پاک کردن داده‌های مرورگر از بین می‌رود. ورود، تغییر رمز و همگام‌سازی در مرحله‌ی Backend اضافه می‌شود.</p>
+          <button class="btn btn-danger" data-action="reset-data">${I('trash')}پاک کردن همه‌ی اطلاعات</button></section></div>
+      </div>`;
+    },
+  };
+})(window.SF);
+
+/* StudyFlow — مسیریابی، پوسته و رویدادها */
+(function (SF) {
+  const U = SF.u, J = SF.j, I = SF.icon, S = SF.store, C = SF.c, M = SF.modal, F = SF.forms;
+
+  const NAV = [['dashboard', 'داشبورد', 'home'], ['schedule', 'برنامه هفتگی', 'week'], ['courses', 'درس‌های من', 'book'], ['tasks', 'تکالیف', 'tasks'], ['exams', 'امتحانات', 'exam'], ['calendar', 'تقویم', 'calendar'], ['preferences', 'تنظیمات', 'settings']];
+  const LOGO = '<svg viewBox="0 0 44 44" aria-hidden="true"><rect width="44" height="44" rx="15" fill="var(--night)"/><rect x="13" y="10" width="21" height="6" rx="3" fill="#CDBBEB"/><rect x="9" y="19" width="22" height="6" rx="3" fill="#F6E9B8"/><rect x="15" y="28" width="16" height="6" rx="3" fill="#E9BFCD"/></svg>';
+
+  const now = J.toJ(J.today());
+  SF.ui = { justDone: null, day: Math.min(J.weekday(J.today()), 4), exam: null, tasks: { tab: 'all', course: '', priority: '', status: '', sort: 'due', q: '' }, cal: { mode: 'month', y: now.y, m: now.m, selected: J.today(), hidden: {} } };
+
+  let route = { name: 'dashboard', id: null }, lastKey = '';
+  function parseRoute() {
+    const h = location.hash.slice(1);
+    if (h.startsWith('course-')) return { name: 'course', id: h.slice(7) };
+    return { name: SF.pages[h] && h !== 'course' ? h : 'dashboard', id: null };
+  }
+
+  const initialTheme = document.documentElement.getAttribute('data-theme');
+  let themeForced = false;
+  function applyPrefs() {
+    const root = document.documentElement, f = S.state.prefs;
+    if (f.theme !== 'auto') { root.setAttribute('data-theme', f.theme); themeForced = true; }
+    else if (themeForced) { if (initialTheme) root.setAttribute('data-theme', initialTheme); else root.removeAttribute('data-theme'); themeForced = false; }
+    root.setAttribute('data-accent', f.accent);
+    const attr = root.getAttribute('data-theme');
+    root.setAttribute('data-bs-theme', (attr ? attr === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light');
+    root.setAttribute('data-density', f.compact ? 'compact' : 'normal');
+    root.setAttribute('data-motion', f.motion ? 'on' : 'off');
+  }
+
+  function notices() {
+    const n = [], f = S.state.prefs.notify, today = J.today();
+    if (f.deadlines) {
+      S.state.tasks.filter((t) => S.isOverdue(t)).forEach((t) => n.push(['tasks', 'clock', t.title, 'عقب‌افتاده · ' + J.relative(t.due)]));
+      S.state.tasks.filter((t) => t.due === today && t.status !== 'done' && !S.isOverdue(t)).forEach((t) => n.push(['tasks', 'tasks', t.title, 'تحویل امروز تا ' + U.fa(t.time)]));
+    }
+    if (f.exams) S.upcomingExams().filter((e) => C.daysLeft(e.date) <= 7).forEach((e) => n.push(['exams', 'exam', e.title, C.daysText(C.daysLeft(e.date))]));
+    if (f.classes) { const d = new Date(), m = d.getHours() * 60 + d.getMinutes(); S.sessionsOn(J.weekday(today), today).filter((s) => U.toMin(s.start) > m).forEach((s) => n.push(['schedule', 'week', S.course(s.courseId).name, 'کلاس امروز ساعت ' + U.fa(s.start)])); }
+    return n;
+  }
+
+  function shell() {
+    const active = (SF.pages[route.name].nav || route.name);
+    const late = S.state.tasks.filter((t) => S.isOverdue(t)).length;
+    const p = S.state.profile;
+    document.getElementById('side').innerHTML = `<a class="brand" href="#dashboard">${LOGO}<span><b>StudyFlow</b><small>دفتر دانشگاهی من</small></span></a>
+      <nav class="nav" aria-label="منوی اصلی">${NAV.map(([k, l, ic]) => `<a href="#${k}" ${k === active ? 'aria-current="page"' : ''}>${I(ic)}<span>${l}</span>${k === 'tasks' && late ? `<span class="count" title="عقب‌افتاده">${U.fa(late)}</span>` : ''}</a>`).join('')}</nav>
+      <div class="side-note"><b>یادت باشه</b>${S.upcomingExams()[0] ? `${U.esc(S.upcomingExams()[0].title)}: ${C.daysText(C.daysLeft(S.upcomingExams()[0].date))}.` : 'فعلاً امتحانی در پیش نیست.'}</div>
+      <a class="profile" href="#preferences"><span class="avatar">${U.esc(p.name.trim().charAt(0) || '؟')}</span><span class="profile-text"><b>${U.esc(p.name || 'دانشجوی عزیز')}</b><small>${U.esc(p.major || 'پروفایل را کامل کنید')}</small></span></a>`;
+    const primary = [['dashboard', 'امروز', 'home'], ['schedule', 'برنامه', 'week'], ['tasks', 'تکالیف', 'tasks'], ['calendar', 'تقویم', 'calendar']];
+    document.getElementById('bottom').innerHTML = primary.map(([k, l, ic]) => `<a href="#${k}" ${k === active ? 'aria-current="page"' : ''}>${I(ic)}${l}</a>`).join('') + `<button data-action="more" ${primary.some((x) => x[0] === active) ? '' : 'aria-current="page"'}>${I('more')}بیشتر</button>`;
+  }
+
+  function render() {
+    const page = SF.pages[route.name], key = route.name + (route.id || '');
+    const changed = key !== lastKey; lastKey = key;
+    const focused = document.activeElement, focusSel = focused && focused.dataset && focused.dataset.action ? `[data-action="${focused.dataset.action}"]` + ['id', 'tab', 'date', 'day', 'step', 'key', 'value', 'kind', 'item', 'mode'].filter((k) => focused.dataset[k] != null).map((k) => `[data-${k}="${focused.dataset[k]}"]`).join('') : null;
+    applyPrefs(); shell();
+    const course = route.name === 'course' && S.find('courses', route.id);
+    const title = route.name === 'dashboard' ? 'داشبورد' : course ? course.name : page.title;
+    document.getElementById('page-title').textContent = title;
+    document.getElementById('page-sub').textContent = page.subtitle();
+    document.getElementById('bell-dot').hidden = !notices().length;
+    document.getElementById('bell-menu').innerHTML = bellMenu();
+    document.getElementById('add-menu').innerHTML = addMenu();
+    const view = document.getElementById('view');
+    view.className = 'view view-' + route.name + (changed ? ' enter' : '');
+    view.innerHTML = page.render(route.id);
+    SF.ui.justDone = null;
+    if (changed) window.scrollTo({ top: 0, behavior: 'instant' });
+    else if (focusSel) { const el = view.querySelector(focusSel); if (el) el.focus({ preventScroll: true }); }
+  }
+
+  /* منوهای بازشوی Bootstrap (data-bs-toggle="dropdown") */
+  const ADD = [['add-task', 'tasks', 'افزودن تکلیف'], ['add-course', 'book', 'افزودن درس'], ['add-session', 'week', 'ثبت کلاس'], ['add-exam', 'exam', 'ثبت امتحان'], ['add-event', 'star', 'رویداد مهم']];
+  const addItems = () => ADD.map(([a, ic, l]) => `<button class="pop-item" data-action="${a}">${I(ic)}${l}</button>`).join('');
+  const addMenu = () => `<li class="dropdown-header">چه چیزی اضافه کنیم؟</li>${ADD.map(([a, ic, l]) => `<li><button class="dropdown-item" data-action="${a}">${I(ic)}${l}</button></li>`).join('')}`;
+  const bellMenu = () => {
+    const n = notices();
+    return `<li class="dropdown-header">یادآوری‌ها</li>${n.map(([href, ic, t, sub]) => `<li><a class="dropdown-item" href="#${href}">${I(ic)}<span>${U.esc(t)}<small>${sub}</small></span></a></li>`).join('') || '<li class="px-3 py-2 muted">یادآوری تازه‌ای ندارید.</li>'}`;
+  };
+
+  function search() {
+    const find = (q) => {
+      const has = (s) => !q || s.includes(q);
+      const rows = [
+        ...S.state.courses.filter((c) => has(c.name + c.teacher)).map((c) => ['book', c.name, 'درس', 'course-' + c.id, '']),
+        ...S.state.exams.filter((e) => has(e.title)).map((e) => ['exam', e.title, 'امتحان · ' + J.fmt(e.date), 'exams', e.id]),
+        ...(q ? S.state.tasks.filter((t) => has(t.title + t.desc)).map((t) => ['tasks', t.title, 'تکلیف · ' + J.fmt(t.due), '', t.id]) : []),
+      ].slice(0, 9);
+      return rows.map(([ic, t, s, href, id]) => `<button class="result" data-action="go-result" data-href="${href}" data-id="${id}">${I(ic)}<span><b>${U.esc(t)}</b><small>${s}</small></span></button>`).join('') || C.empty('چیزی پیدا نشد', 'عبارت دیگری را امتحان کنید.');
+    };
+    M.open({ title: 'جستجو', body: `<input class="input" id="global-q" type="search" placeholder="نام درس، استاد، تکلیف یا امتحان…" aria-label="جستجو" autofocus><div id="global-results">${find('')}</div>`, onMount(d) { d.querySelector('#global-q').addEventListener('input', (e) => { d.querySelector('#global-results').innerHTML = find(e.target.value.trim()); }); } });
+  }
+
+  function details(title, color, rows, extra, buttons, wire) {
+    const d = M.open({ title, body: `<div class="detail" ${color ? `data-color="${color}"` : ''}>${rows.filter((r) => r[1]).map(([ic, v]) => `<p>${I(ic)}<span>${v}</span></p>`).join('')}</div>${extra || ''}`, foot: buttons });
+    if (wire) wire(d);
+  }
+  function sessionView(id) {
+    const s = S.find('sessions', id), c = S.course(s.courseId);
+    details(c.name, c.color, [['book', U.esc(s.title)], ['calendar', J.WEEKDAYS[s.day]], ['clock', `${U.fa(s.start)} تا ${U.fa(s.end)}`], ['user', U.esc(c.teacher)], ['pin', U.esc(s.place)], ...(s.weekType && s.weekType !== 'every' ? [['week', C.WEEK_TYPES[s.weekType]]] : [])], '',
+      `<button class="btn btn-primary" data-action="session-edit" data-id="${id}">${I('edit')}ویرایش</button><a class="btn btn-line" href="#course-${c.id}" data-close>صفحه‌ی درس</a><span class="spacer"></span><button class="btn btn-danger" data-action="session-delete" data-id="${id}">${I('trash')}حذف</button>`);
+  }
+  function eventView(kind, id) {
+    if (kind === 'class') return sessionView(id);
+    if (kind === 'task' || kind === 'deadline') return F.taskForm(id);
+    if (kind === 'exam') { SF.ui.exam = id; location.hash = 'exams'; return; }
+    const e = S.find('events', id);
+    details(e.title, 'butter', [['calendar', J.fmtFull(e.date)], ['clock', e.time && U.fa(e.time)], ['pin', U.esc(e.place)], ['note', U.esc(e.desc)]], '', `<button class="btn btn-primary" data-action="event-edit" data-id="${id}">${I('edit')}ویرایش</button><button class="btn btn-line" data-close>بستن</button>`);
+  }
+
+  const sched = () => SF.ui.sched || (SF.ui.sched = { mode: null, off: 0 });
+  const patchExam = (id, fn) => { const e = S.find('exams', id); fn(e); S.commit(); };
+  const A = {
+    'add-task': () => F.taskForm(null, route.name === 'calendar' ? { due: SF.ui.cal.selected } : undefined),
+    'add-task-today': () => F.taskForm(null, { due: J.today() }),
+    'add-course': () => F.courseForm(),
+    'add-session': () => F.sessionForm(),
+    'add-session-day': () => F.sessionForm(null, { day: SF.ui.day }),
+    'add-exam': () => F.examForm(),
+    'add-event': () => F.eventForm(),
+    'add-event-day': () => F.eventForm(null, { date: SF.ui.cal.selected }),
+    'add-goal': () => F.goalForm(),
+    'goal-edit': (d) => F.goalForm(d.id),
+    'goal-step': (d) => { const g = S.find('goals', d.id); S.update('goals', d.id, { value: Math.max(0, g.value + +d.step) }); if (+d.step > 0 && g.value === g.target) M.toast('به هدفت رسیدی. آفرین!'); },
+    'task-toggle': (d) => {
+      const t = S.find('tasks', d.id), before = t.status, next = before === 'done' ? 'todo' : 'done';
+      if (next === 'done') SF.ui.justDone = d.id;
+      S.setTask(d.id, next);
+      M.toast(next === 'done' ? 'انجام شد. یک قدم جلوتر!' : 'به کارهای باز برگشت.', () => S.setTask(d.id, before));
+    },
+    'task-edit': (d) => F.taskForm(d.id),
+    'task-delete': (d) => F.removeWithUndo(() => S.remove('tasks', d.id), 'تکلیف حذف شد.'),
+    'task-tab': (d) => { SF.ui.tasks.tab = d.tab; render(); },
+    'task-clear': () => { Object.assign(SF.ui.tasks, { course: '', priority: '', status: '', q: '' }); render(); },
+    'session-view': (d) => sessionView(d.id),
+    'session-edit': (d) => F.sessionForm(d.id),
+    'session-delete': (d) => F.removeWithUndo(() => S.remove('sessions', d.id), 'کلاس حذف شد.'),
+    'slot': (d) => F.sessionForm(null, { day: +d.day, start: `${U.pad(+d.hour)}:00`, end: `${U.pad(+d.hour + 1)}:30` }),
+    'pick-day': (d) => { SF.ui.day = +d.day; render(); },
+    'sched-mode': (d) => { sched().mode = d.mode; render(); },
+    'sched-step': (d) => { sched().off += +d.step; render(); },
+    'sched-now': () => { sched().off = 0; render(); },
+    'term-clear': () => { S.state.prefs.termStart = ''; S.commit(); M.toast('تاریخ شروع ترم پاک شد.'); },
+    'course-edit': (d) => F.courseForm(d.id),
+    'course-delete': (d) => F.deleteCourse(d.id),
+    'course-add-task': (d) => F.taskForm(null, { courseId: d.id }),
+    'course-add-session': (d) => F.sessionForm(null, { courseId: d.id }),
+    'course-add-exam': (d) => F.examForm(null, { courseId: d.id }),
+    'exam-focus': (d) => { SF.ui.exam = d.id; if (route.name === 'exams') render(); },
+    'exam-select': (d) => { SF.ui.exam = d.id; render(); if (matchMedia('(max-width:900px)').matches) document.getElementById('exam-detail').scrollIntoView({ behavior: 'smooth' }); },
+    'exam-edit': (d) => F.examForm(d.id),
+    'exam-delete': (d) => { const e = S.find('exams', d.id); M.confirm({ title: 'حذف امتحان', text: `«${e.title}» همراه چک‌لیست و یادداشتش حذف شود؟`, onOk: () => F.removeWithUndo(() => S.remove('exams', d.id), 'امتحان حذف شد.') }); },
+    'check-toggle': (d) => patchExam(d.id, (e) => { const k = e.checklist.find((x) => x.id === d.item); k.done = !k.done; if (k.done) SF.ui.justDone = k.id; }),
+    'check-remove': (d) => F.removeWithUndo(() => patchExam(d.id, (e) => { e.checklist = e.checklist.filter((x) => x.id !== d.item); }), 'مورد حذف شد.'),
+    'cal-step': (d) => { SF.pages.calendar.step(+d.step); render(); },
+    'cal-today': () => { const j = J.toJ(J.today()); Object.assign(SF.ui.cal, { y: j.y, m: j.m, selected: J.today() }); render(); },
+    'cal-mode': (d) => { SF.ui.cal.mode = d.mode; const j = J.toJ(SF.ui.cal.selected); SF.ui.cal.y = j.y; SF.ui.cal.m = j.m; render(); },
+    'cal-day': (d) => { const j = J.toJ(d.date); Object.assign(SF.ui.cal, { selected: d.date, y: j.y, m: j.m }); render(); },
+    'cal-filter': (d) => { SF.ui.cal.hidden[d.kind] = !SF.ui.cal.hidden[d.kind]; render(); },
+    'event-view': (d) => eventView(d.kind, d.id),
+    'event-edit': (d) => F.eventForm(d.id),
+    'pref-set': (d) => { S.state.prefs[d.key] = d.value; S.commit(); },
+    'reset-data': () => M.confirm({ title: 'پاک کردن همه‌ی اطلاعات', label: 'پاک کردن', text: 'همه‌ی درس‌ها، کلاس‌ها، تکالیف، امتحان‌ها و پروفایل شما حذف می‌شود.', onOk: () => F.removeWithUndo(() => { S.reset(); S.state.prefs.welcomed = true; S.commit(); }, 'همه‌ی اطلاعات پاک شد.') }),
+    'search': () => search(),
+    'cal-open-day': (d) => { const j = J.toJ(d.date); Object.assign(SF.ui.cal, { selected: d.date, y: j.y, m: j.m, mode: 'month' }); location.hash = 'calendar'; },
+    'go-result': (d) => { M.close(); if (!d.href) return F.taskForm(d.id); if (d.href === 'exams') SF.ui.exam = d.id; if (location.hash.slice(1) === d.href) render(); else location.hash = d.href; },
+    'fab': () => M.open({ title: 'افزودن', body: `<div class="sheet-list">${addItems()}</div>` }),
+    'more': () => M.open({ title: 'بیشتر', body: `<div class="sheet-list">${NAV.filter((n) => ['courses', 'exams', 'preferences'].includes(n[0])).map(([k, l, ic]) => `<a class="pop-item" href="#${k}" data-close>${I(ic)}${l}</a>`).join('')}</div>` }),
+  };
+
+  document.addEventListener('click', (e) => {
+    const el = e.target.closest('[data-action]');
+    if (el && A[el.dataset.action]) A[el.dataset.action](el.dataset, el);
+  });
+
+  document.addEventListener('change', (e) => {
+    const jd = e.target.closest('[data-jdate]');
+    if (jd) { const [day, month, year] = jd.querySelectorAll('select'); const len = J.monthLength(+year.value, +month.value); const cur = Math.min(+day.value, len); day.innerHTML = Array.from({ length: len }, (_, i) => `<option value="${i + 1}" ${i + 1 === cur ? 'selected' : ''}>${U.fa(i + 1)}</option>`).join(''); }
+    const el = e.target.closest('[data-change]'); if (!el) return;
+    const d = el.dataset;
+    if (d.change === 'task-status') { if (el.value === 'done') SF.ui.justDone = d.id; S.setTask(d.id, el.value); M.toast('وضعیت: ' + C.STATUS[el.value]); }
+    if (d.change === 'task-filter') { SF.ui.tasks[d.key] = el.value; document.getElementById('task-results').innerHTML = SF.pages.tasks.results(); }
+    if (d.change === 'pref-toggle') {
+      const [a, b] = d.key.split('.');
+      if (b) S.state.prefs[a][b] = el.checked; else S.state.prefs[a] = el.checked;
+      S.commit(); const again = document.querySelector(`[data-change="pref-toggle"][data-key="${d.key}"]`); if (again) again.focus({ preventScroll: true });
+    }
+  });
+  document.addEventListener('input', (e) => {
+    const el = e.target.closest('[data-input]'); if (!el) return;
+    if (el.dataset.input === 'task-search') { SF.ui.tasks.q = el.value; document.getElementById('task-results').innerHTML = SF.pages.tasks.results(); }
+    if (el.dataset.input === 'course-notes') S.update('courses', el.dataset.id, { notes: el.value }, true);
+    if (el.dataset.input === 'exam-notes') S.update('exams', el.dataset.id, { notes: el.value }, true);
+  });
+  document.addEventListener('submit', (e) => {
+    const form = e.target.closest('[data-submit]'); if (!form) return;
+    e.preventDefault();
+    const data = Object.fromEntries(new FormData(form));
+    if (form.dataset.submit === 'quick-task') {
+      if (!data.title.trim()) return;
+      if (!data.courseId) { M.toast('اول یک درس اضافه کنید.'); return; }
+      S.add('tasks', { id: U.uid('t'), title: data.title.trim(), courseId: data.courseId, due: J.addDays(J.today(), +data.due), time: '23:55', priority: 'medium', status: 'todo', kind: 'task', desc: '', created: J.today(), doneAt: null });
+      M.toast('تکلیف اضافه شد.'); document.getElementById('qt-title').focus();
+    }
+    if (form.dataset.submit === 'check-add' && data.text.trim()) { patchExam(form.dataset.id, (x) => x.checklist.push({ id: U.uid('k'), text: data.text.trim(), done: false })); document.getElementById('ck-new').focus(); }
+    if (form.dataset.submit === 'term') {
+      const y = +data.termStart__y, m = +data.termStart__m, p = S.state.prefs;
+      p.termStart = J.fromJ(y, m, Math.min(+data.termStart__d, J.monthLength(y, m)));
+      p.firstWeek = data.firstWeek === 'even' ? 'even' : 'odd';
+      S.commit(); M.toast('هفته‌های ترم ذخیره شد.');
+    }
+    if (form.dataset.submit === 'profile') {
+      if (!data.name.trim()) { M.toast('نام را وارد کنید.'); return; }
+      Object.assign(S.state.profile, data); S.commit(); M.toast('پروفایل ذخیره شد.');
+    }
+  });
+
+  /* اولین ورود: گرفتن نام و اطلاعات دانشجو */
+  function welcome() {
+    const f = S.state.prefs;
+    if (f.welcomed || S.state.profile.name) return;
+    f.welcomed = true; S.commit(true);
+    F.form({
+      title: 'به StudyFlow خوش آمدید', submit: 'شروع کنیم', values: S.state.profile,
+      fields: [
+        { name: 'name', label: 'نام شما', required: true, placeholder: 'مثلاً سارا مرادی' },
+        { name: 'major', label: 'رشته‌ی تحصیلی', placeholder: 'مثلاً مهندسی کامپیوتر' },
+        { name: 'university', label: 'دانشگاه' },
+        { name: 'term', label: 'ترم جاری', placeholder: 'مثلاً نیم‌سال اول ۱۴۰۵' },
+      ],
+      onSave(d) { Object.assign(S.state.profile, d); S.commit(); M.toast('خوش آمدید! اول یک درس اضافه کنید.'); },
+    });
+  }
+
+  function boot() {
+    document.documentElement.setAttribute('dir', 'rtl');
+    document.documentElement.setAttribute('lang', 'fa');
+    S.init();
+    document.querySelectorAll('[data-icon]').forEach((el) => { el.innerHTML = I(el.dataset.icon); });
+    document.getElementById('top-logo').innerHTML = LOGO;
+    S.subscribe(render);
+    window.addEventListener('hashchange', () => { M.close(); route = parseRoute(); render(); });
+    route = parseRoute(); render();
+    welcome();
+    setInterval(() => {
+      SF.pages.exams.tick();
+      if (route.name === 'dashboard' && SF.pages.dashboard.tick()) render();
+    }, 1000);
+  }
+  boot();
+})(window.SF);
+
+</script>
+</body>
+</html>
