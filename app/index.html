@@ -1341,21 +1341,7 @@ window.SF = window.SF || { pages: {} };
   });
 
   /* اولین ورود: گرفتن نام و اطلاعات دانشجو */
-  function welcome() {
-    const f = S.state.prefs;
-    if (f.welcomed || S.state.profile.name) return;
-    f.welcomed = true; S.commit(true);
-    F.form({
-      title: 'به StudyFlow خوش آمدید', submit: 'شروع کنیم', values: S.state.profile,
-      fields: [
-        { name: 'name', label: 'نام شما', required: true, placeholder: 'مثلاً سارا مرادی' },
-        { name: 'major', label: 'رشته‌ی تحصیلی', placeholder: 'مثلاً مهندسی کامپیوتر' },
-        { name: 'university', label: 'دانشگاه' },
-        { name: 'term', label: 'ترم جاری', placeholder: 'مثلاً نیم‌سال اول ۱۴۰۵' },
-      ],
-      onSave(d) { Object.assign(S.state.profile, d); S.commit(); M.toast('خوش آمدید! اول یک درس اضافه کنید.'); },
-    });
-  }
+
 
   function boot() {
     document.documentElement.setAttribute('dir', 'rtl');
